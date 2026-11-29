@@ -258,6 +258,8 @@ pub struct Carver<'a> {
     /// NAL chains that looked like video but had no parameter sets to decode
     /// them with (in-band, on the medium, or via --reference).
     pub chains_without_params: usize,
+    /// (start, end, codec, units) of such chains, the first 200.
+    pub chains_without_params_at: Vec<(u64, u64, Codec, usize)>,
     no_params: bool,
     ids: Rc<Cell<usize>>,
     /// Established streams are followed only up to here in one call (the
@@ -296,6 +298,7 @@ impl<'a> Carver<'a> {
             results: vec![],
             discarded_small: 0,
             chains_without_params: 0,
+            chains_without_params_at: vec![],
             no_params: false,
             ids,
             soft_end: u64::MAX,
@@ -529,6 +532,9 @@ impl<'a> Carver<'a> {
                 // Every later unit of this chain would be rejected for the
                 // same reason (no parameter sets anywhere in it): skip the
                 // chain instead of retrying from each of its start codes.
+                if self.chains_without_params_at.len() < 200 {
+                    self.chains_without_params_at.push((at, run_end, c, n0));
+                }
                 return Ok(Some(run_end));
             }
             if let Some((ctx, config, strong)) = got {

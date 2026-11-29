@@ -66,6 +66,7 @@ pub struct Out {
     pub salvaged_containers: usize,
     pub discarded_small: usize,
     pub chains_without_params: usize,
+    pub chains_without_params_at: Vec<(u64, u64, crate::codec::Codec, usize)>,
     pub mjpeg_small: usize,
     pub mpeg4_small: usize,
     pub mpeg12_small: usize,
@@ -321,6 +322,7 @@ pub fn pass(
         }
         o.discarded_small = cv.discarded_small;
         o.chains_without_params = cv.chains_without_params;
+        o.chains_without_params_at = std::mem::take(&mut cv.chains_without_params_at);
         o.items.extend(cv.results);
     }
     o.items.extend(containers);

@@ -217,6 +217,8 @@ dl.props dt{color:#4A5060}dl.props dd{margin:0}
         <label style="display:flex;flex-direction:column;gap:6px"><span style="font-weight:500">카메라</span><input type="text" id="cams" placeholder="전체 (예: 1,3 또는 1-2)"></label>
       </div>
       <p class="small muted" style="margin:0">시각과 카메라는 녹화기가 기록한 값으로 거릅니다. G-NET .jdr과 Dahua DVR에서 쓸 수 있습니다.</p>
+      <label style="display:flex;flex-direction:column;gap:6px"><span style="font-weight:500">같은 카메라로 찍은 정상 영상 파일 (선택)</span><input type="text" id="refFile" placeholder="예: D:\\ref\\DJI_0001.MP4"></label>
+      <p class="small muted" style="margin:0">MP4로 녹화하는 카메라는 대개 영상을 푸는 데 필요한 설정 정보를 파일 끝이나 앞에 한 번만 적습니다. 그 부분이 지워진 영상은 같은 카메라·같은 화질 설정으로 찍은 정상 파일이 있어야 살릴 수 있습니다. 원본에 살아 있는 영상 파일이 있으면 자동으로 씁니다.</p>
       <div class="note" id="passNote" style="display:flex;flex-direction:column;gap:8px">
         <span><b>검사 시간:</b> <span id="passText"></span></span>
         <span class="row"><button class="b sm" id="btnFast">H.264/H.265 프레임만 찾기</button></span>
@@ -267,6 +269,7 @@ dl.props dt{color:#4A5060}dl.props dd{margin:0}
       <button class="b sm" id="btnLoad">열기</button>
     </div>
     <div id="resErr" class="err" hidden></div>
+    <div id="resNote" class="note" hidden style="display:flex;flex-direction:column;gap:6px"></div>
     <div role="tablist" class="seg" id="originSeg">
       <button data-o="" class="on">전체 <span></span></button>
       <button data-o="live">남아 있음 <span></span></button>
@@ -595,6 +598,7 @@ $('btnScan').onclick = async () => {
   if (tval('from')) a.push('--from', tval('from'));
   if (tval('to')) a.push('--to', tval('to'));
   if ($('cams').value.trim()) a.push('--camera', $('cams').value.trim());
+  if ($('refFile').value.trim()) a.push('--reference', $('refFile').value.trim().replace(/^"|"$/g, ''));
   if ($('saveSes').checked) a.push('--save-session', out.replace(/[\\/]+$/, '') + '_session.json');
   try { await api('/api/run', {args: a}); st.sawRun = true; localStorage.setItem('vr.out', out); $('resOut').value = out; startPoll(); }
   catch (e) { $('scanErr').textContent = e.message; $('scanErr').hidden = false; }
@@ -675,6 +679,14 @@ async function loadReport() {
     $('camBox').innerHTML = cams.map(c => `<label><input type="checkbox" data-cam="${c}" checked> ${c}</label>`).join('');
     $('camBox').querySelectorAll('input').forEach(b => b.onchange = () => { b.checked ? st.camOff.delete(b.dataset.cam) : st.camOff.add(b.dataset.cam); st.shown = 300; render(); });
     $('hdrName').textContent = (r.summary.source || '').split(/[\\/]/).pop() + ' · 영상 ' + st.items.length.toLocaleString() + '개';
+    const sm = r.summary, notes = [];
+    if (sm.carving_bytes_examined > 0) {
+      const pct = sm.carving_bytes_blank * 100 / sm.carving_bytes_examined;
+      if (pct >= 50) notes.push(`검사한 영역의 ${pct.toFixed(1)}%가 비어 있습니다(같은 값만 반복). 이 부분에는 살릴 데이터가 없습니다.`);
+    }
+    if (sm.video_chains_without_parameter_sets > 0)
+      notes.push(`영상 프레임 묶음 ${sm.video_chains_without_parameter_sets}개를 찾았지만 푸는 데 필요한 설정 정보(SPS/PPS)가 없어 저장하지 못했습니다. 2단계의 "같은 카메라로 찍은 정상 영상 파일"에 정상 파일을 넣고 다시 스캔해 보세요.`);
+    $('resNote').innerHTML = notes.map(n => `<div>${n}</div>`).join(''); $('resNote').hidden = !notes.length;
     $('detail').hidden = true; $('detailEmpty').hidden = false;
     render(); show(3);
   } catch (e) { $('resErr').textContent = e.message; $('resErr').hidden = false; show(3); }

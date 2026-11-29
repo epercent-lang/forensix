@@ -255,6 +255,44 @@ pub fn check_avi(src: &Source, start: u64, limit: u64) -> Result<Option<Containe
 
 /// Like `scan`, for container starts in `[start, stop)` of a region ending
 /// at `end` (a container may extend up to `end`). Returns where to resume.
+/// Bytes looked at by `scan_window`, and how many of them lay in 1 MiB
+/// pieces holding one repeated byte value (blank: never written, erased or
+/// trimmed).
+pub static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static BLANK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Decoder configurations in `avcC`/`hvcC` boxes of `buf`, which starts at
+/// `pos` of the source.
+pub fn configs_in(buf: &[u8], real: usize, pos: u64, configs: &mut Vec<VideoConfig>) {
+    for (fi, tag) in [b"avcC", b"hvcC"].iter().enumerate() {
+        for hit in memchr::memmem::find_iter(&buf[..real], &tag[..]) {
+            if hit < 4 {
+                continue;
+            }
+            let size = be32(buf, hit - 4) as usize;
+            if !(16..=4096).contains(&size) || hit - 4 + size > buf.len() {
+                continue;
+            }
+            let payload = &buf[hit + 4..hit - 4 + size];
+            let cfg = if fi == 0 {
+                mp4::parse_avcc(payload)
+            } else {
+                mp4::parse_hvcc(payload)
+            };
+            if let Some(mut c) = cfg
+                && !configs.iter().any(|x| x.key() == c.key())
+            {
+                c.origin = format!(
+                    "{}@{:#x}",
+                    if fi == 0 { "avcC" } else { "hvcC" },
+                    pos + hit as u64 - 4
+                );
+                configs.push(c);
+            }
+        }
+    }
+}
+
 pub fn scan_window(
     src: &Source,
     start: u64,
@@ -268,10 +306,6 @@ pub fn scan_window(
     if pos < start {
         pos += 512;
     }
-    let finders = [
-        memchr::memmem::Finder::new(b"avcC"),
-        memchr::memmem::Finder::new(b"hvcC"),
-    ];
     while pos < stop {
         crate::progress::at(pos);
         if crate::progress::stopped() {
@@ -281,31 +315,12 @@ pub fn scan_window(
         let buf = src.read_vec(pos, (len + 4096).min((end - pos) as usize))?;
         let real = len.min(buf.len());
         // Decoder configs.
-        for (fi, f) in finders.iter().enumerate() {
-            for hit in f.find_iter(&buf[..real]) {
-                if hit < 4 {
-                    continue;
-                }
-                let size = be32(&buf, hit - 4) as usize;
-                if !(16..=4096).contains(&size) || hit - 4 + size > buf.len() {
-                    continue;
-                }
-                let payload = &buf[hit + 4..hit - 4 + size];
-                let cfg = if fi == 0 {
-                    mp4::parse_avcc(payload)
-                } else {
-                    mp4::parse_hvcc(payload)
-                };
-                if let Some(mut c) = cfg
-                    && !configs.iter().any(|x| x.key() == c.key())
-                {
-                    c.origin = format!(
-                        "{}@{:#x}",
-                        if fi == 0 { "avcC" } else { "hvcC" },
-                        pos + hit as u64 - 4
-                    );
-                    configs.push(c);
-                }
+        configs_in(&buf, real, pos, configs);
+        for piece in buf[..real].chunks(1 << 20) {
+            use std::sync::atomic::Ordering::Relaxed;
+            SEEN.fetch_add(piece.len() as u64, Relaxed);
+            if piece.iter().all(|&b| b == piece[0]) {
+                BLANK.fetch_add(piece.len() as u64, Relaxed);
             }
         }
         // Container starts at sector boundaries.

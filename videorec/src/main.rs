@@ -713,6 +713,7 @@ fn recover(
     // Starts of live video files: looked at to recognise the dashcam layout
     // of mixcam.rs.
     let mut live_video_starts: Vec<u64> = vec![];
+    let mut live_config_files = 0usize;
     let all_volumes = volumes(&src)?;
     if let Some(o) = &only
         && let Some(bad) = o.iter().find(|&&n| n == 0 || n > all_volumes.len())
@@ -775,6 +776,45 @@ fn recover(
                 live_map.push((a, b, base, f.path.clone()));
                 base += b - a;
             }
+            // Decoder settings kept in live recordings of the same device
+            // serve deleted ones whose own header is gone. `.lrf` is the
+            // low-resolution copy some cameras write beside each recording.
+            if (is_video_name(&f.path) || f.path.to_ascii_lowercase().ends_with(".lrf"))
+                && live_config_files < 400
+            {
+                live_config_files += 1;
+                const SPAN: u64 = 8 << 20;
+                let mut spots = vec![];
+                if let Some(&(a, b)) = f.extents.first() {
+                    spots.push((a, b.min(a + SPAN)));
+                }
+                if let Some(&(a, b)) = f.extents.last() {
+                    spots.push((a.max(b.saturating_sub(SPAN)), b));
+                }
+                spots.dedup();
+                // A file in one piece can be read as a container, which
+                // also gives the frame rate.
+                if let [(a, b)] = f.extents[..]
+                    && let Ok(Some(c)) = container::check_mp4(&src, a, b)
+                    && let Some(mut cf) = c.config
+                    && !configs.iter().any(|x| x.key() == cf.key())
+                {
+                    cf.origin = format!("live file {} ({})", f.path, cf.origin);
+                    configs.push(cf);
+                }
+                for (a, b) in spots {
+                    if b <= a {
+                        continue;
+                    }
+                    let before = configs.len();
+                    if let Ok(buf) = src.read_vec(a, (b - a) as usize) {
+                        container::configs_in(&buf, buf.len(), a, &mut configs);
+                    }
+                    for c in &mut configs[before..] {
+                        c.origin = format!("live file {} ({})", f.path, c.origin);
+                    }
+                }
+            }
             if live_video_starts.len() < 16
                 && is_video_name(&f.path)
                 && let Some(&(a, _)) = f.extents.first()
@@ -820,12 +860,18 @@ fn recover(
             } else {
                 None
             };
-            if let Some(cf) = check.as_ref().and_then(|c| c.config.clone())
-                && !configs
-                    .iter()
-                    .any(|x: &mp4::VideoConfig| x.key() == cf.key())
-            {
-                configs.push(cf);
+            if let Some(cf) = check.as_ref().and_then(|c| c.config.clone()) {
+                match configs
+                    .iter_mut()
+                    .find(|x: &&mut mp4::VideoConfig| x.key() == cf.key())
+                {
+                    Some(x) => {
+                        if x.fps.is_none() {
+                            x.fps = cf.fps;
+                        }
+                    }
+                    None => configs.push(cf),
+                }
             }
             match check {
                 Some(c) if c.intact && c.end == e => {
@@ -1206,6 +1252,11 @@ fn recover(
     let mut damaged_containers = 0usize;
     let mut salvaged_containers = 0usize;
     let (mut discarded, mut chains_without_params) = (0, 0);
+    let mut chains_at: Vec<serde_json::Value> = vec![];
+    use std::sync::atomic::Ordering::Relaxed;
+    container::SEEN.store(0, Relaxed);
+    container::BLANK.store(0, Relaxed);
+    let mut blank: Option<(u64, u64)> = None;
     let (mut mjpeg_runs_small, mut mpeg4_runs_small, mut mpeg12_runs_small) = (0, 0, 0);
     let mut mj2k_runs_small = 0;
     let mut read_passes = 0;
@@ -1236,6 +1287,16 @@ fn recover(
         salvaged_containers += got.salvaged_containers;
         discarded += got.discarded_small;
         chains_without_params += got.chains_without_params;
+        for (a, b, c, n) in &got.chains_without_params_at {
+            if chains_at.len() < 200 {
+                chains_at.push(serde_json::json!({
+                    "start": a, "end": b, "codec": c, "units": n,
+                }));
+            }
+        }
+        if blank.is_none() {
+            blank = Some((container::SEEN.load(Relaxed), container::BLANK.load(Relaxed)));
+        }
         mjpeg_runs_small += got.mjpeg_small;
         mpeg4_runs_small += got.mpeg4_small;
         mpeg12_runs_small += got.mpeg12_small;
@@ -1312,6 +1373,19 @@ fn recover(
         "video_chains_without_parameter_sets".into(),
         chains_without_params.into(),
     );
+    summary.insert(
+        "video_chains_without_parameter_sets_at".into(),
+        chains_at.into(),
+    );
+    if let Some((seen, bl)) = blank.filter(|b| b.0 > 0) {
+        summary.insert("carving_bytes_examined".into(), seen.into());
+        summary.insert("carving_bytes_blank".into(), bl.into());
+        println!(
+            "blank (one repeated byte value) in the scanned area: {:.1}% of {:.1} GiB",
+            bl as f64 * 100.0 / seen as f64,
+            seen as f64 / (1u64 << 30) as f64
+        );
+    }
     progress::end_stage();
     summary.insert("unreadable_sectors".into(), src.bad_sectors().into());
     summary.insert("stopped_early".into(), progress::stopped().into());
