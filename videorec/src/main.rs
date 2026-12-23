@@ -601,6 +601,27 @@ pub(crate) fn copy_range(src: &Source, start: u64, end: u64, path: &Path) -> Res
     Ok(())
 }
 
+/// True when `[from, end of src)` is empty or a chain of boxes with
+/// printable types that ends exactly at the last byte.
+fn tail_is_boxes(src: &Source, mut from: u64) -> Result<bool> {
+    let len = src.len();
+    let mut hdr = [0u8; 8];
+    let mut n = 0;
+    while from < len {
+        if from + 8 > len || src.read_at(from, &mut hdr)? < 8 {
+            return Ok(false);
+        }
+        let size = io::be32(&hdr, 0) as u64;
+        let printable = hdr[4..].iter().all(|c| c.is_ascii_graphic() || *c == b' ');
+        n += 1;
+        if size < 8 || !printable || from + size > len || n > 64 {
+            return Ok(false);
+        }
+        from += size;
+    }
+    Ok(true)
+}
+
 /// Date and time written in a file name, as `YYYY-MM-DDThh:mm:ss`:
 /// `YYYYMMDDhhmmss`, `YYYYMMDD?hhmmss` or `YYMMDD?hhmmss` (`?` one
 /// separator), accepted only when every field is in range.
@@ -1091,7 +1112,13 @@ fn recover(
                 free as f64 / 1e9
             );
         }
+        if !live_copies.is_empty() {
+            progress::stage("copy", need, clip_extra.quiet);
+        }
         for f in &live_copies {
+            if progress::stopped() {
+                break;
+            }
             let id = items.len() + 1;
             let mut parts = f.path.rsplit('/');
             let (name, dir) = (parts.next().unwrap_or("file"), parts.next().unwrap_or(""));
@@ -1102,9 +1129,16 @@ fn recover(
             };
             let path = out.join(format!("live_{id:05}_{flat}"));
             copy_extents(&src, &f.extents, &path)?;
+            progress::advance(f.size);
             let whole = Source::open(&path)?;
+            let mut length = None;
+            // Recorders append their own boxes (GPS, sensor data) after the
+            // index: a clean chain of boxes up to the last byte is accepted.
             let sound = match container::check_mp4(&whole, 0, whole.len())? {
-                Some(c) => c.intact && c.end == whole.len(),
+                Some(c) => {
+                    length = c.duration_s;
+                    c.intact && tail_is_boxes(&whole, c.end)?
+                }
                 None => container::check_avi(&whole, 0, whole.len())?
                     .is_some_and(|c| c.intact && c.end == whole.len()),
             };
@@ -1144,6 +1178,7 @@ fn recover(
                 name_hint: Some(f.path.clone()),
                 live_file: Some(f.path.clone()),
                 live_file_offset: Some(0),
+                duration_s: length,
                 width: dims.map(|d| d.0),
                 height: dims.map(|d| d.1),
                 modified: f.modified.clone(),
