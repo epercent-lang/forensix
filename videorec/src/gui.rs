@@ -25,6 +25,59 @@ struct Job {
     exit: Option<i32>,
     started: Option<std::time::Instant>,
     took: Option<u64>,
+    /// Time-stamped record of the job, also appended to `log_path`.
+    log: Vec<String>,
+    log_path: Option<std::path::PathBuf>,
+    /// Minutes east of UTC of the browser that started the job.
+    tz_min: i64,
+    stage: String,
+    exit_logged: bool,
+}
+
+/// File in the output folder that keeps the record of every job run into it.
+const LOG_FILE: &str = "videorec_log.txt";
+
+/// `YYYY-MM-DD hh:mm:ss` of now, shifted by `tz_min` minutes from UTC.
+fn stamp(tz_min: i64) -> String {
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+        + tz_min * 60;
+    let (days, sec) = (t.div_euclid(86400), t.rem_euclid(86400));
+    // Civil date from days since 1970-01-01 (proleptic Gregorian).
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}",
+        sec / 3600,
+        sec / 60 % 60,
+        sec % 60
+    )
+}
+
+impl Job {
+    fn record(&mut self, text: &str) {
+        let line = format!("{}  {text}", stamp(self.tz_min));
+        if let Some(p) = &self.log_path
+            && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p)
+        {
+            use std::io::Write;
+            writeln!(f, "{line}").ok();
+        }
+        self.log.push(line);
+        let n = self.log.len();
+        if n > 5000 {
+            self.log.drain(..n - 4000);
+        }
+    }
 }
 
 type Shared = Arc<Mutex<Job>>;
@@ -397,6 +450,14 @@ fn api(req: &Req, job: &Shared) -> Result<Value> {
             }
             Ok(json!({"ok": true, "hard": hard}))
         }
+        ("GET", "/api/log") => {
+            let p = Path::new(&req.q("out")).join(LOG_FILE);
+            let t = std::fs::read(&p).unwrap_or_default();
+            let t = String::from_utf8_lossy(&t);
+            let lines: Vec<&str> = t.lines().collect();
+            let from = lines.len().saturating_sub(5000);
+            Ok(json!({"path": p.to_string_lossy(), "lines": lines[from..]}))
+        }
         ("GET", "/api/report") => {
             let p = Path::new(&req.q("out")).join("report.json");
             let t = std::fs::read_to_string(&p)
@@ -638,13 +699,28 @@ fn start(b: &Value, job: &Shared) -> Result<Value> {
         .spawn()?;
     let out = child.stdout.take();
     let err = child.stderr.take();
+    let out_dir = args
+        .iter()
+        .position(|a| a == "-o" || a == "--out")
+        .and_then(|k| args.get(k + 1))
+        .map(std::path::PathBuf::from);
+    if let Some(d) = &out_dir {
+        std::fs::create_dir_all(d).ok();
+    }
     *j = Job {
         child: Some(child),
         kind: args[0].clone(),
-        args,
         started: Some(std::time::Instant::now()),
+        log_path: out_dir.map(|d| d.join(LOG_FILE)),
+        tz_min: b["tz_min"].as_i64().unwrap_or(0).clamp(-840, 840),
         ..Default::default()
     };
+    j.record(&format!(
+        "start: videorec {} ({})",
+        args.join(" "),
+        env!("CARGO_PKG_VERSION")
+    ));
+    j.args = args;
     drop(j);
     for pipe in [
         out.map(|p| Box::new(p) as Box<dyn Read + Send>),
@@ -668,7 +744,9 @@ fn pump(mut p: Box<dyn Read + Send>, job: &Shared) {
             Ok(0) | Err(_) => {
                 let line = String::from_utf8_lossy(&cur).trim().to_string();
                 if !line.is_empty() && !line.starts_with('[') {
-                    job.lock().unwrap().lines.push(line);
+                    let mut j = job.lock().unwrap();
+                    j.record(&line);
+                    j.lines.push(line);
                 }
                 break;
             }
@@ -691,11 +769,22 @@ fn pump(mut p: Box<dyn Read + Send>, job: &Shared) {
                     _ => (line, None),
                 };
                 if let Some(x) = extra {
+                    j.record(&x);
                     j.lines.push(x);
                 }
                 if line.starts_with('[') {
+                    let stage = line[1..].split(']').next().unwrap_or("").to_string();
+                    if stage != j.stage {
+                        if !j.stage.is_empty() {
+                            let last = j.progress.clone();
+                            j.record(&format!("stage end: {last}"));
+                        }
+                        j.record(&format!("stage start: {stage}"));
+                        j.stage = stage;
+                    }
                     j.progress = line;
                 } else {
+                    j.record(&line);
                     j.lines.push(line);
                     let n = j.lines.len();
                     if n > 300 {
@@ -720,6 +809,18 @@ fn status(job: &Shared) -> Value {
                 if j.took.is_none() {
                     j.took = j.started.map(|s| s.elapsed().as_secs());
                 }
+                if !j.exit_logged {
+                    j.exit_logged = true;
+                    let (last, code, took) = (j.progress.clone(), j.exit, j.took);
+                    if !last.is_empty() {
+                        j.record(&format!("stage end: {last}"));
+                    }
+                    j.record(&format!(
+                        "finished: exit code {}, {} s",
+                        code.unwrap_or(-1),
+                        took.unwrap_or(0)
+                    ));
+                }
             }
             Err(_) => {}
         }
@@ -732,6 +833,7 @@ fn status(job: &Shared) -> Value {
         "progress": j.progress,
         "elapsed_s": j.took.or(j.started.map(|s| s.elapsed().as_secs())),
         "lines": j.lines.iter().rev().take(60).rev().collect::<Vec<_>>(),
+        "log": j.log.iter().rev().take(1000).rev().collect::<Vec<_>>(),
     })
 }
 

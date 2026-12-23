@@ -695,6 +695,8 @@ fn recover(
     let mut vol_info = vec![];
     // (start, end, offset of start within the file, path) of live files.
     let mut live_map: Vec<(u64, u64, u64, String)> = vec![];
+    let mut live_times: std::collections::HashMap<String, (Option<String>, Option<String>)> =
+        Default::default();
     // Volumes to scan for `.jdr` chunks, and the data start of each live `.jdr` file.
     let mut jdr_vols: Vec<(u64, u64)> = vec![];
     let mut jdr_files: Vec<(u64, u64)> = vec![];
@@ -776,6 +778,7 @@ fn recover(
                 live_map.push((a, b, base, f.path.clone()));
                 base += b - a;
             }
+            live_times.insert(f.path.clone(), (f.modified.clone(), f.created.clone()));
             // Decoder settings kept in live recordings of the same device
             // serve deleted ones whose own header is gone. `.lrf` is the
             // low-resolution copy some cameras write beside each recording.
@@ -1327,6 +1330,33 @@ fn recover(
         if let Some((a, _, base, p)) = live_map.get(i).filter(|x| x.0 <= it.source_start) {
             it.live_file = Some(p.clone());
             it.live_file_offset = Some(base + (it.source_start - a));
+            // A piece found inside a file that still exists carries that
+            // file's name and times, so it can be matched with the file.
+            if it.name_hint.is_none() {
+                it.name_hint = Some(p.clone());
+            }
+            if let Some((m, c)) = live_times.get(p) {
+                if it.modified.is_none() {
+                    it.modified = m.clone();
+                }
+                if it.created.is_none() {
+                    it.created = c.clone();
+                }
+            }
+            let base_name = p.rsplit('/').next().unwrap_or("");
+            let stem = sanitize(base_name.rsplit_once('.').map_or(base_name, |x| x.0));
+            let tail = format!("_{:012x}.", it.source_start);
+            if it.kind.starts_with("carved_")
+                && !it.output.is_empty()
+                && !it.output.contains('/')
+                && it.output.contains(&tail)
+                && stem.chars().any(|c| c.is_alphanumeric())
+            {
+                let named = it.output.replace(&tail, &format!("_{stem}{}", tail));
+                if std::fs::rename(out.join(&it.output), out.join(&named)).is_ok() {
+                    it.output = named;
+                }
+            }
         }
     }
     summary.insert(

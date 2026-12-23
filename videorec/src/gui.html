@@ -128,11 +128,20 @@ dl.props dt{color:#4A5060}dl.props dd{margin:0}
     <button data-step="3">3 결과</button>
     <button data-step="4">4 내보내기</button>
   </nav>
-  <div class="ro">
+  <button id="btnLog" style="all:unset;cursor:pointer;color:#fff;border:1px solid #4A5063;border-radius:999px;padding:6px 14px;font-size:12px;margin-left:auto;margin-right:8px">로그</button>
+  <div class="ro" style="margin-left:0">
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
     원본은 읽기 전용으로만 엽니다
   </div>
 </header>
+<div class="modal" id="logModal" hidden role="dialog" aria-modal="true" aria-label="로그 기록" style="z-index:20">
+  <div class="card" style="width:min(1000px,100%);display:flex;flex-direction:column;gap:10px">
+    <div class="row" style="gap:8px"><h2 style="margin:0;flex:1">로그 기록</h2>
+      <button class="b sm" id="logOpen">기록 파일 위치 열기</button><button class="b sm" id="logClose">닫기</button></div>
+    <div class="small muted" id="logWhere"></div>
+    <pre class="log" id="logText" style="max-height:60vh;min-height:200px"></pre>
+  </div>
+</div>
 
 <!-- 1 원본 선택 -->
 <main id="s1">
@@ -280,7 +289,11 @@ dl.props dt{color:#4A5060}dl.props dd{margin:0}
       <label><input type="checkbox" id="fBad" checked> 손상 <span id="cBad" class="muted"></span></label>
     </div>
     <div class="row small" id="camBox" style="gap:12px"></div>
-    <div class="tree" id="tree3" role="tree" aria-label="날짜별"></div>
+    <div role="tablist" class="seg" id="treeSeg">
+      <button data-m="date" class="on">날짜별</button>
+      <button data-m="dir">폴더별</button>
+    </div>
+    <div class="tree" id="tree3" role="tree" aria-label="날짜별 또는 폴더별"></div>
     <p class="small muted" style="margin:0">"삭제됨"에는 지워진 파일, 빈 공간에서 찾은 영상, 링 녹화에서 아직 덮어쓰이지 않은 옛 영상이 들어갑니다.</p>
   </aside>
   <section class="res-mid">
@@ -600,7 +613,7 @@ $('btnScan').onclick = async () => {
   if ($('cams').value.trim()) a.push('--camera', $('cams').value.trim());
   if ($('refFile').value.trim()) a.push('--reference', $('refFile').value.trim().replace(/^"|"$/g, ''));
   if ($('saveSes').checked) a.push('--save-session', out.replace(/[\\/]+$/, '') + '_session.json');
-  try { await api('/api/run', {args: a}); st.sawRun = true; localStorage.setItem('vr.out', out); $('resOut').value = out; startPoll(); }
+  try { await api('/api/run', {args: a, tz_min: -new Date().getTimezoneOffset()}); st.sawRun = true; localStorage.setItem('vr.out', out); $('resOut').value = out; startPoll(); }
   catch (e) { $('scanErr').textContent = e.message; $('scanErr').hidden = false; }
 };
 $('btnStop').onclick = async () => {
@@ -625,7 +638,7 @@ async function poll() {
     if (later > 0 && rate > 0 && m[6] != '?') timing += ` · 전체 남은 시간 최대 약 ${dur(secs(m[6]) + later * (+m[4]) / rate)} (남은 ${later}단계 포함)`;
   } else if (j.elapsed_s != null) timing = `지난 시간 ${dur(j.elapsed_s)}`;
   $('jobTiming').textContent = timing;
-  $('jobLog').textContent = j.lines.join('\n'); $('jobLog').scrollTop = 1e9;
+  $('jobLog').textContent = (j.log && j.log.length ? j.log.slice(-200) : j.lines).join('\n'); $('jobLog').scrollTop = 1e9;
   const errLine = !j.running && j.exit != null && j.exit != 0 ? ([...j.lines].reverse().find(l => /^Error:/.test(l)) || [...j.lines].reverse().find(l => !/^\s*(\d+:|at )/.test(l) && /error|cannot|failed/i.test(l))) : null;
   $('jobErr').hidden = !errLine && !(!j.running && j.exit != null && j.exit != 0);
   if (!$('jobErr').hidden) {
@@ -640,12 +653,34 @@ async function poll() {
   if (!j.running) { clearInterval(st.poll); if (st.sawRun && j.exit == 0) { st.sawRun = false; if (j.kind == 'recover') loadReport(); else expDone(); } }
 }
 
+// ---- log
+async function showLog() {
+  const out = ($('resOut').value || localStorage.getItem('vr.out') || '').trim();
+  let lines = [], where = '';
+  try { await api('/api/status'); } catch {}
+  if (out) { try { const r = await api('/api/log?out=' + encodeURIComponent(out)); lines = r.lines; where = r.path; } catch {} }
+  if (!lines.length) { try { lines = (await api('/api/status')).log || []; } catch {} }
+  st.logPath = lines.length && where ? where : '';
+  $('logWhere').textContent = st.logPath ? '기록 파일: ' + st.logPath : '저장 폴더에 기록 파일이 아직 없습니다. 이 판부터 스캔·내보내기를 하면 저장 폴더의 videorec_log.txt에 남습니다.';
+  $('logOpen').hidden = !st.logPath;
+  $('logText').textContent = lines.join('\n') || '기록이 없습니다.';
+  $('logModal').hidden = false; $('logText').scrollTop = 1e9;
+}
+$('btnLog').onclick = showLog;
+$('logClose').onclick = () => { $('logModal').hidden = true; };
+$('logModal').onclick = e => { if (e.target == $('logModal')) $('logModal').hidden = true; };
+$('logOpen').onclick = () => api('/api/open', {path: st.logPath, select: true}).catch(() => {});
+
 // ---- 3 results
 const cam = it => it.channel != null ? 'CAM' + (it.channel + 1) : '';
 const older = it => /earlier (ring )?pass|older footage/i.test(it.notes || '');
 const hasAudio = it => /audio: (\d+) (AD )?chunks/.test(it.notes || '');
 const origin = it => (it.kind == 'jdr_clip' || it.kind == 'dvr_clip' ? older(it) : !it.live_file) ? 'deleted' : 'live';
 const good = it => it.status == 'ok';
+// Path the item had (or has) in the file system, its name and its folder.
+const fsPath = it => it.live_file || it.name_hint || '';
+const disp = it => fsPath(it).split('/').pop() || it.output.split('/').pop();
+const dirOf = it => { const p = fsPath(it), k = p.lastIndexOf('/'); return k > 0 ? p.slice(0, k) : p ? '/' : ''; };
 const when = it => it.start_time || it.modified || it.created || '';
 const how = it => ({
   fs_deleted_file: '지워진 파일 (파일시스템 기록으로 되살림)',
@@ -704,9 +739,18 @@ function baseFilter(i, skip) {
   if (skip != 'status' && !(good(i) ? $('fOk').checked : $('fBad').checked)) return false;
   if (cam(i) && st.camOff.has(cam(i))) return false;
   const q = $('fQ').value.trim().toLowerCase();
-  return !q || i.output.toLowerCase().includes(q);
+  return !q || i.output.toLowerCase().includes(q) || fsPath(i).toLowerCase().includes(q);
 }
-function inNode(i) { const w = when(i); return !st.node || (st.node == '?' ? !w : w.startsWith(st.node)); }
+function inNode(i) {
+  if (!st.node) return true;
+  if (st.treeMode == 'dir') { const d = dirOf(i); return st.node == '?' ? !d : d == st.node || (st.node != '/' && d.startsWith(st.node + '/')); }
+  const w = when(i); return st.node == '?' ? !w : w.startsWith(st.node);
+}
+st.treeMode = 'date';
+$('treeSeg').querySelectorAll('button').forEach(b => b.onclick = () => {
+  st.treeMode = b.dataset.m; st.node = ''; st.shown = 300;
+  $('treeSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x == b)); render();
+});
 
 function renderTree(base) {
   const by = {}; let unknown = 0;
@@ -719,6 +763,24 @@ function renderTree(base) {
       <span class="tw" data-tw="${kids ? key : ''}">${kids ? (open ? '▾' : '▸') : ''}</span>${label}<span class="n">${n.toLocaleString()}</span></button>`;
   };
   let h = node('', '전체', base.length, 0, false);
+  if (st.treeMode == 'dir') {
+    // Folders of the file system, each counting what lies in it and below.
+    const cnt = {}; let none = 0;
+    for (const i of base) { const d = dirOf(i); if (!d) { none++; continue; }
+      if (d == '/') { cnt['/'] = (cnt['/'] || 0) + 1; continue; }
+      const parts = d.split('/').filter(Boolean); let p = '';
+      for (const x of parts) { p += '/' + x; cnt[p] = (cnt[p] || 0) + 1; } }
+    const keys = Object.keys(cnt).sort();
+    for (const k of keys) {
+      const depth = k == '/' ? 0 : k.split('/').length - 2, parent = k.slice(0, k.lastIndexOf('/'));
+      if (depth > 0) { let p = '', shut = false; for (const x of parent.split('/').filter(Boolean)) { p += '/' + x; if (!st.open.has(p)) shut = true; } if (shut) continue; }
+      const kids = keys.some(o => o != k && o.startsWith(k + '/'));
+      h += node(esc(k), esc(k == '/' ? '/ (맨 위 폴더)' : k.split('/').pop()), cnt[k], depth, kids);
+    }
+    if (none) h += node('?', '폴더 정보 없음', none, 0, false);
+    byDone();
+    return;
+  }
   for (const y of Object.keys(by).sort().reverse()) {
     h += node(y, y + '년', by[y].n, 0, true);
     if (!st.open.has(y)) continue;
@@ -729,6 +791,8 @@ function renderTree(base) {
     }
   }
   if (unknown) h += node('?', '녹화 시각 모름', unknown, 0, false);
+  byDone();
+  function byDone() {
   $('tree3').innerHTML = h;
   $('tree3').querySelectorAll('button').forEach(b => b.onclick = e => {
     const k = b.dataset.k;
@@ -736,6 +800,7 @@ function renderTree(base) {
     else { st.node = k; if (b.hasAttribute('aria-expanded')) st.open.add(k); }
     st.shown = 300; render();
   });
+  }
 }
 
 function render() {
@@ -749,7 +814,7 @@ function render() {
   $('cOk').textContent = stBase.filter(good).length.toLocaleString(); $('cBad').textContent = stBase.filter(i => !good(i)).length.toLocaleString();
   renderTree(base);
   const srt = $('fSort').value;
-  st.vis = base.filter(inNode).sort((a, b) => srt == 'name' ? a.output.localeCompare(b.output)
+  st.vis = base.filter(inNode).sort((a, b) => srt == 'name' ? disp(a).localeCompare(disp(b)) || a.id - b.id
     : srt == 'old' ? when(a).localeCompare(when(b)) || a.id - b.id : when(b).localeCompare(when(a)) || a.id - b.id);
   const ok = st.vis.filter(good).length;
   $('resSum').textContent = `${st.vis.length.toLocaleString()}개 · 온전 ${ok.toLocaleString()} · 손상 ${(st.vis.length - ok).toLocaleString()} · ${gb(st.vis.reduce((a, i) => a + i.size, 0))}`
@@ -760,7 +825,7 @@ function render() {
       <div class="bd"><span class="bdg ${origin(i) == 'deleted' ? 'del' : 'live'}">${origin(i) == 'deleted' ? '삭제됨' : '남아 있음'}</span>${good(i) ? '' : '<span class="bdg bad">손상</span>'}</div>
       <input type="checkbox" class="ck" aria-label="선택" ${st.sel.has(i.output) ? 'checked' : ''}>
       ${i.duration_s != null ? `<span class="du">${dur(i.duration_s)}</span>` : ''}</div>
-    <div class="cap"><div>${esc(when(i).replace('T', ' ').slice(0, 19) || '시각 모름')} ${cam(i)}</div><div class="f">${esc(i.output.split('/').pop())}</div></div></div>`).join('');
+    <div class="cap"><div>${esc(when(i).replace('T', ' ').slice(0, 19) || '시각 모름')} ${cam(i)}</div><div class="f" title="${esc(fsPath(i) ? '원래 이름: ' + fsPath(i) + '\n저장된 파일: ' + i.output : i.output)}">${esc(disp(i))}</div></div></div>`).join('');
   $('btnMore').hidden = st.vis.length <= st.shown;
   $('grid').querySelectorAll('.tile').forEach(t => {
     const it = shown[+t.dataset.k];
@@ -835,7 +900,9 @@ async function pick(i) {
   $('dOff').textContent = '0x' + i.source_start.toString(16) + ' – 0x' + i.source_end.toString(16);
   $('dIn').textContent = i.live_file ? `${i.live_file} (+0x${(i.live_file_offset || 0).toString(16)})` : i.name_hint || '—';
   $('dSha').textContent = i.sha256;
-  $('dNote').textContent = koNote(i.notes); $('dNote').title = i.notes || '';
+  $('dNote').textContent = koNote(i.notes) + (i.live_file && /^carved_/.test(i.kind) && i.kind != 'carved_container'
+    ? '\n지금 남아 있는 파일 안에서 찾은 영상 조각입니다. 파일 그대로가 아니라 프레임만 다시 묶은 것이라, 카드의 파일과 크기·SHA-256이 다르고 한 파일이 여러 조각으로 나올 수 있습니다. 파일 그대로가 필요하면 2단계에서 "남아 있는 영상 파일도 꺼내기"를 켜세요.' : '');
+  $('dNote').title = i.notes || '';
   // Preview: camera MP4 files play directly; others (AVI, recorder sound) go through the preview cache.
   pv.pause(); pa.pause(); pa.removeAttribute('src'); pv.removeAttribute('src'); pv.load();
   $('pvNote').textContent = ''; pvMsg('미리보기 준비 중…');
@@ -936,7 +1003,7 @@ $('btnExport').onclick = async () => {
       if (tval('to')) a.push('--to', tval('to'));
       if ($('cams').value.trim()) a.push('--camera', $('cams').value.trim());
       if (!$('tAudio').checked) a.push('--no-audio');
-      await api('/api/run', {args: a}); st.sawRun = true; msg('내보내는 중입니다. 진행 상황은 2단계 화면 오른쪽에 나옵니다.'); startPoll();
+      await api('/api/run', {args: a, tz_min: -new Date().getTimezoneOffset()}); st.sawRun = true; msg('내보내는 중입니다. 진행 상황은 2단계 화면 오른쪽에 나옵니다.'); startPoll();
     }
   } catch (e) { msg(e.message, 1); }
 };
