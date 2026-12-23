@@ -1488,6 +1488,7 @@ fn recover(
         // Recorders put the start of the recording in the file name; the
         // file system only knows when the file was closed.
         if it.start_time.is_none()
+            && !it.notes.contains("found in space once used by")
             && let Some(n) = it.live_file.as_ref().or(it.name_hint.as_ref())
         {
             it.start_time = time_in_name(n.rsplit('/').next().unwrap_or(""));

@@ -967,7 +967,32 @@ impl<'a> Carver<'a> {
             .iter()
             .find(|h| h.extents.iter().any(|e| e.0 <= s.start && s.start < e.1))
             .cloned();
-        let stem = match &hint {
+        // The name of a deleted file is trusted only when the stream starts
+        // right behind that file's own header and no other deleted file
+        // claims the same place: space freed by a deletion is soon used
+        // by later recordings, which may have been deleted in turn.
+        let named = match &hint {
+            Some(h) => {
+                let a = h.extents.first().map_or(0, |e| e.0);
+                let head = self.follow.get(a, 12).map(|b| b.to_vec()).unwrap_or_default();
+                let header = head.len() == 12
+                    && (&head[4..8] == b"ftyp" || (&head[..4] == b"RIFF" && &head[8..12] == b"AVI "));
+                let claims = self
+                    .hints
+                    .iter()
+                    .filter(|x| x.extents.iter().any(|e| e.0 <= s.start && s.start < e.1))
+                    .count();
+                header && claims == 1 && s.start >= a && s.start - a < 4 << 20
+            }
+            None => false,
+        };
+        if hint.is_some() && !named {
+            notes.push(
+                "found in space once used by the deleted file named here, the content may be a later recording"
+                    .into(),
+            );
+        }
+        let stem = match hint.as_ref().filter(|_| named) {
             Some(h) => {
                 let base = h.name.rsplit('/').next().unwrap_or("");
                 let stem = base.rsplit_once('.').map(|(a, _)| a).unwrap_or(base);
@@ -994,8 +1019,8 @@ impl<'a> Carver<'a> {
             keyframes: Some(keyframes),
             pieces: Some(s.pieces),
             name_hint: hint.as_ref().map(|h| h.name.clone()),
-            modified: hint.as_ref().and_then(|h| h.modified.clone()),
-            created: hint.as_ref().and_then(|h| h.created.clone()),
+            modified: hint.as_ref().filter(|_| named).and_then(|h| h.modified.clone()),
+            created: hint.as_ref().filter(|_| named).and_then(|h| h.created.clone()),
             ..Default::default()
         };
 
