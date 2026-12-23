@@ -181,3 +181,16 @@ sizes run along one of those tables (at least 8 frames and half of the
 stream) is that recording; its `start_time` is the index time plus the
 position of its first frame, and the note says how many sizes agreed
 (`streams_matched_to_an_index`). Streams that match no index stay undated.
+
+## Rebuilding deleted recordings from their index (v32)
+
+For every surviving index whose end can be located (`indexes_with_a_located_end`),
+the recording is put back together cluster by cluster (`src/reindex.rs`): the
+index gives the file offset and size of each frame, so a cluster in which a
+frame begins is recognised by the NAL length found at that offset. Clusters
+are searched backwards from the index among free clusters (up to 512 back).
+Clusters in which no frame begins are placed when only one arrangement is
+left, otherwise by position, and the notes say how many frames pass through
+such clusters. Output kind `carved_indexed`, name `rec_<id>_<index offset>.mp4`,
+start time from the index. Video only. Needs a file system with a known
+cluster size on the volume.

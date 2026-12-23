@@ -258,6 +258,10 @@ pub struct MoovVideo {
     pub chunk_offsets: Vec<u64>,
     /// Size of every sample (`stsz`), empty when all samples share one size.
     pub sample_sizes: Vec<u32>,
+    /// File offset of every sample (from `stsc` and the chunk offsets).
+    pub sample_offsets: Vec<u64>,
+    /// 1-based numbers of the sync samples (`stss`), empty when all are.
+    pub keys: Vec<u32>,
 }
 
 /// Parses a `moov` payload and returns its video tracks.
@@ -345,10 +349,44 @@ pub fn parse_moov(moov: &[u8]) -> Vec<MoovVideo> {
             let n = (be32(stsz, 8) as usize).min((stsz.len() - 12) / 4);
             sample_sizes = (0..n).map(|k| be32(stsz, 12 + 4 * k)).collect();
         }
+        let mut sample_offsets = Vec::with_capacity(sample_sizes.len());
+        if let Some(stsc) = child(stbl, b"stsc")
+            && stsc.len() >= 8
+        {
+            let n = (be32(stsc, 4) as usize).min((stsc.len() - 8) / 12);
+            let runs: Vec<(usize, usize)> = (0..n)
+                .map(|k| (be32(stsc, 8 + 12 * k) as usize, be32(stsc, 12 + 12 * k) as usize))
+                .collect();
+            let (mut r, mut s) = (0usize, 0usize);
+            'chunks: for (c, &off) in chunk_offsets.iter().enumerate() {
+                while r + 1 < runs.len() && runs[r + 1].0 <= c + 1 {
+                    r += 1;
+                }
+                let mut pos = off;
+                for _ in 0..runs.get(r).map_or(0, |x| x.1) {
+                    let Some(&size) = sample_sizes.get(s) else {
+                        break 'chunks;
+                    };
+                    sample_offsets.push(pos);
+                    pos += size as u64;
+                    s += 1;
+                }
+            }
+        }
+        let mut keys = vec![];
+        if let Some(stss) = child(stbl, b"stss")
+            && stss.len() >= 8
+        {
+            let n = (be32(stss, 4) as usize).min((stss.len() - 8) / 4);
+            keys = (0..n).map(|k| be32(stss, 8 + 4 * k)).collect();
+            keys.sort_unstable();
+        }
         out.push(MoovVideo {
             config,
             chunk_offsets,
             sample_sizes,
+            sample_offsets,
+            keys,
         });
     }
     out

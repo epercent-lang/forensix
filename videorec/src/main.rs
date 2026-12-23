@@ -33,6 +33,7 @@ mod preview;
 mod progress;
 mod ranges;
 mod recorder;
+mod reindex;
 mod reiser;
 mod report;
 mod session;
@@ -759,6 +760,7 @@ fn recover(
     let mut regions: Vec<(u64, u64)> = vec![];
     let mut summary = serde_json::Map::new();
     let mut vol_info = vec![];
+    let mut index_vols: Vec<reindex::Vol> = vec![];
     // (start, end, offset of start within the file, path) of live files.
     let mut live_map: Vec<(u64, u64, u64, String)> = vec![];
     let mut live_times: std::collections::HashMap<String, (Option<String>, Option<String>)> =
@@ -808,6 +810,16 @@ fn recover(
             })
         };
         let vend = v.offset + v.length;
+        if let Some(f) = &fsi {
+            let mut allocated = f.allocated.clone();
+            allocated.normalize();
+            index_vols.push(reindex::Vol {
+                start: v.offset,
+                end: vend,
+                cluster: f.cluster_size,
+                allocated,
+            });
+        }
         vol_info.push(serde_json::json!({
             "offset": v.offset, "length": v.length, "fs": format!("{:?}", v.kind),
             "deleted_entries": fsi.as_ref().map(|f| f.deleted.len()),
@@ -1525,6 +1537,11 @@ fn recover(
                 .collect::<Vec<_>>()
                 .join("; ");
         }
+        // Whole recordings from the indexes themselves.
+        let (rebuilt, tried) = reindex::rebuild(&src, &index_vols, &indexes, out, items.len() + 1)?;
+        summary.insert("recordings_rebuilt_from_an_index".into(), rebuilt.len().into());
+        summary.insert("indexes_with_a_located_end".into(), tried.into());
+        items.extend(rebuilt);
         summary.insert("indexes_of_recordings_found".into(), indexes.len().into());
         summary.insert("streams_matched_to_an_index".into(), matched.into());
     }

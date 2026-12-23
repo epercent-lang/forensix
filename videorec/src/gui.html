@@ -688,6 +688,7 @@ const how = it => ({
   fs_live_file: '남아 있는 파일 (파일시스템에서 그대로 복사)',
   carved_container: '지워진 파일 (빈 공간에서 찾은 온전한 파일)',
   carved_stream: '영상 조각 (프레임을 이어 붙임)',
+  carved_indexed: '삭제된 녹화 (남은 색인으로 다시 짬)',
   carved_mjpeg: '영상 조각 (JPEG 프레임을 이어 붙임)',
   carved_mpeg4: '영상 조각 (MPEG-4 Part 2 프레임을 이어 붙임)',
   carved_mpeg: '영상 조각 (MPEG-1/2)',
@@ -937,6 +938,9 @@ function koNote(n) {
     .replace('timestamps from recorder', '시각은 녹화기 기록')
     .replace(/time from the index of the deleted recording at (0x[0-9a-f]+) \(([^)]*)\), (\d+) of (\d+) frame sizes agree from its frame (\d+)/, '시각은 삭제된 녹화의 색인($1, $2)에서 읽었습니다. 프레임 크기 $4개 중 $3개가 색인과 일치하며, 그 녹화의 $5번째 프레임부터입니다')
     .replace(/frames agree with the index of a deleted recording at (0x[0-9a-f]+) \((\d+) of (\d+)\), which holds no time/, '삭제된 녹화의 색인($1)과 프레임 크기 $3개 중 $2개가 일치하지만, 색인에 시각이 없습니다')
+    .replace(/rebuilt from the index of a deleted recording at (0x[0-9a-f]+) \(([^)]*)\): (\d+) of (\d+) frames, (\d+) of (\d+) clusters found/, '삭제된 녹화의 색인($1, $2)을 지도로 다시 짰습니다. 프레임 $4개 중 $3개, 64KB 덩어리 $6개 중 $5개를 찾았습니다')
+    .replace(/(\d+) frames run through clusters placed by position only and may show errors/, '프레임 $1개는 표시 없이 위치로만 넣은 덩어리를 지나므로 화면이 깨질 수 있습니다')
+    .replace('video only (audio not rebuilt)', '영상만 (소리는 다시 짜지 않음)')
     .replace('found in space once used by the deleted file named here, the content may be a later recording', '삭제된 파일이 쓰던 자리에서 찾았지만, 그 뒤에 녹화된 다른 영상일 수 있어 이름과 시각을 붙이지 않았습니다')
     .replace('frame rate unknown, 30 fps assumed', '초당 장수를 알 수 없어 30장으로 가정')
     .replace('video only (audio not carved)', '영상만 (소리는 찾지 않음)')

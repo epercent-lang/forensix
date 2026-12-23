@@ -267,6 +267,9 @@ pub static BLANK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 pub struct Index {
     pub offset: u64,
     pub sizes: Vec<u32>,
+    pub offsets: Vec<u64>,
+    pub keys: Vec<u32>,
+    pub config: Option<mp4::VideoConfig>,
     pub fps: Option<f64>,
     /// `YYYY-MM-DDThh:mm:ss`, and where it was read.
     pub time: Option<String>,
@@ -315,7 +318,10 @@ fn indexes_in(src: &Source, buf: &[u8], real: usize, pos: u64) {
             all.push(Index {
                 offset: at,
                 sizes: v.sample_sizes,
-                fps: v.config.and_then(|c| c.fps),
+                offsets: v.sample_offsets,
+                keys: v.keys,
+                fps: v.config.as_ref().and_then(|c| c.fps),
+                config: v.config,
                 time,
                 time_from,
             });
