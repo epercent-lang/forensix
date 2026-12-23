@@ -263,7 +263,8 @@ pub fn rebuild(
         let Some(entry) = mp4::sample_entry(cfg) else {
             continue;
         };
-        let fps = cfg.fps.unwrap_or(30.0);
+        // A damaged time table can give an absurd rate.
+        let fps = cfg.fps.filter(|f| (1.0..=240.0).contains(f)).unwrap_or(30.0);
         // Frames whose every byte lies in a placed cluster.
         let mut frames: Vec<(usize, Vec<u8>, bool)> = vec![];
         let (mut waiting, mut guessed) = (true, 0usize);

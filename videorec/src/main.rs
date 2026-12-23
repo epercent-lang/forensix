@@ -1503,7 +1503,7 @@ fn recover(
                 continue;
             }
             matched += 1;
-            let fps = ix.fps.unwrap_or(30.0);
+            let fps = ix.fps.filter(|f| (1.0..=240.0).contains(f)).unwrap_or(30.0);
             let note = match ix
                 .time
                 .as_ref()
