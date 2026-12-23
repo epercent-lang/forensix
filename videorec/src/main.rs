@@ -1538,7 +1538,24 @@ fn recover(
                 .join("; ");
         }
         // Whole recordings from the indexes themselves.
-        let (rebuilt, tried) = reindex::rebuild(&src, &index_vols, &indexes, out, items.len() + 1)?;
+        let (rebuilt, tried, used) =
+            reindex::rebuild(&src, &index_vols, &indexes, out, items.len() + 1)?;
+        // Short streams carved out of clusters that now belong to a rebuilt
+        // recording are the same frames again.
+        let before = items.len();
+        items.retain(|it| {
+            let i = used.partition_point(|u| u.1 <= it.source_start);
+            let dup = it.kind == "carved_stream"
+                && used.get(i).is_some_and(|u| u.0 <= it.source_start);
+            if dup {
+                let _ = std::fs::remove_file(out.join(&it.output));
+            }
+            !dup
+        });
+        summary.insert(
+            "streams_dropped_as_part_of_a_rebuilt_recording".into(),
+            (before - items.len()).into(),
+        );
         summary.insert("recordings_rebuilt_from_an_index".into(), rebuilt.len().into());
         summary.insert("indexes_with_a_located_end".into(), tried.into());
         items.extend(rebuilt);

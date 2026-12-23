@@ -940,6 +940,7 @@ function koNote(n) {
     .replace(/frames agree with the index of a deleted recording at (0x[0-9a-f]+) \((\d+) of (\d+)\), which holds no time/, '삭제된 녹화의 색인($1)과 프레임 크기 $3개 중 $2개가 일치하지만, 색인에 시각이 없습니다')
     .replace(/rebuilt from the index of a deleted recording at (0x[0-9a-f]+) \(([^)]*)\): (\d+) of (\d+) frames, (\d+) of (\d+) clusters found/, '삭제된 녹화의 색인($1, $2)을 지도로 다시 짰습니다. 프레임 $4개 중 $3개, 64KB 덩어리 $6개 중 $5개를 찾았습니다')
     .replace(/(\d+) frames run through clusters placed by position only and may show errors/, '프레임 $1개는 표시 없이 위치로만 넣은 덩어리를 지나므로 화면이 깨질 수 있습니다')
+    .replace(/sound: (\d+) of (\d+) blocks found, the others are silent/, '소리 토막 $2개 중 $1개를 찾았고 나머지는 무음입니다')
     .replace('video only (audio not rebuilt)', '영상만 (소리는 다시 짜지 않음)')
     .replace('found in space once used by the deleted file named here, the content may be a later recording', '삭제된 파일이 쓰던 자리에서 찾았지만, 그 뒤에 녹화된 다른 영상일 수 있어 이름과 시각을 붙이지 않았습니다')
     .replace('frame rate unknown, 30 fps assumed', '초당 장수를 알 수 없어 30장으로 가정')

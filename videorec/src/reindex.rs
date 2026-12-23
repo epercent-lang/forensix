@@ -78,6 +78,85 @@ impl Job<'_> {
     }
 }
 
+const STEP: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408,
+    449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630,
+    9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
+    32767,
+];
+const INDEX: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
+
+/// Decodes one block of IMA ADPCM in the WAV layout (a 4-byte header per
+/// channel, then 4 bytes per channel in turn) to mono signed 16-bit PCM.
+fn ima_block(b: &[u8], channels: usize, samples: usize) -> Vec<u8> {
+    let mut pcm = vec![0i32; samples];
+    for ch in 0..channels {
+        let h = &b[4 * ch..];
+        let mut pred = i16::from_le_bytes([h[0], h[1]]) as i32;
+        let mut idx = (h[2] as i32).min(88);
+        pcm[0] += pred;
+        let mut n = 1;
+        let mut p = 4 * channels + 4 * ch;
+        while p + 4 <= b.len() && n < samples {
+            for k in 0..8 {
+                if n >= samples {
+                    break;
+                }
+                let nib = (b[p + k / 2] >> (4 * (k % 2))) as i32 & 15;
+                let step = STEP[idx as usize];
+                let mut d = step >> 3;
+                if nib & 4 != 0 {
+                    d += step;
+                }
+                if nib & 2 != 0 {
+                    d += step >> 1;
+                }
+                if nib & 1 != 0 {
+                    d += step >> 2;
+                }
+                pred = (if nib & 8 != 0 { pred - d } else { pred + d }).clamp(-32768, 32767);
+                idx = (idx + INDEX[(nib & 7) as usize]).clamp(0, 88);
+                pcm[n] += pred;
+                n += 1;
+            }
+            p += 4 * channels;
+        }
+    }
+    pcm.iter()
+        .flat_map(|s| ((s / channels as i32) as i16).to_le_bytes())
+        .collect()
+}
+
+impl Job<'_> {
+    /// Bytes of the file at `off`, when every cluster under them was placed;
+    /// the flag says whether one of them was placed by position only.
+    fn read(&self, src: &Source, off: u64, len: u64) -> Option<(Vec<u8>, bool)> {
+        let cs = self.vol.cluster;
+        let mut data = Vec::with_capacity(len as usize);
+        let (mut pos, mut guess) = (off, false);
+        while pos < off + len {
+            let take = (cs - pos % cs).min(off + len - pos);
+            let p = match self.place.get(file_cluster(pos, cs))? {
+                Place::Unknown => return None,
+                Place::Sure(p) => *p,
+                Place::Guess(p) => {
+                    guess = true;
+                    *p
+                }
+            };
+            let b = src.read_vec(p + pos % cs, take as usize).ok()?;
+            if b.len() as u64 != take {
+                return None;
+            }
+            data.extend_from_slice(&b);
+            pos += take;
+        }
+        Some((data, guess))
+    }
+}
+
 fn file_cluster(off: u64, cs: u64) -> usize {
     (off / cs) as usize
 }
@@ -88,7 +167,7 @@ pub fn rebuild(
     indexes: &[Index],
     out: &Path,
     mut id: usize,
-) -> Result<(Vec<Recovered>, usize)> {
+) -> Result<(Vec<Recovered>, usize, Vec<(u64, u64)>)> {
     let mut claimed: HashSet<u64> = HashSet::new();
     let mut jobs = vec![];
     for ix in indexes {
@@ -256,6 +335,7 @@ pub fn rebuild(
     }
 
     let mut items = vec![];
+    let mut used: Vec<(u64, u64)> = vec![];
     let tried = jobs.len();
     for job in &jobs {
         let (ix, cs) = (job.ix, job.vol.cluster);
@@ -271,22 +351,9 @@ pub fn rebuild(
         for i in 0..job.n {
             let (o, s) = (ix.offsets[i], ix.sizes[i] as u64);
             let key = ix.keys.is_empty() || ix.keys.binary_search(&(i as u32 + 1)).is_ok();
-            let mut data = Vec::with_capacity(s as usize);
-            let (mut pos, mut whole, mut guess) = (o, s >= 6, false);
-            while whole && pos < o + s {
-                let take = (cs - pos % cs).min(o + s - pos);
-                match job.place[file_cluster(pos, cs)] {
-                    Place::Unknown => whole = false,
-                    Place::Sure(p) | Place::Guess(p) => {
-                        guess |= matches!(job.place[file_cluster(pos, cs)], Place::Guess(_));
-                        match src.read_vec(p + pos % cs, take as usize) {
-                            Ok(b) if b.len() as u64 == take => data.extend_from_slice(&b),
-                            _ => whole = false,
-                        }
-                    }
-                }
-                pos += take;
-            }
+            let got = if s >= 6 { job.read(src, o, s) } else { None };
+            let mut whole = got.is_some();
+            let (data, guess) = got.unwrap_or_default();
             // The NAL lengths inside must add up to the frame.
             let mut q = 0usize;
             while whole && q < data.len() {
@@ -321,6 +388,28 @@ pub fn rebuild(
             let next = frames.get(x + 1).map_or(i + 1, |f| f.0);
             durations.push((next - i) as u32 * delta);
         }
+        // Sound for the span of the frames kept; a block that is not there
+        // becomes silence, so the rest stays in step with the picture.
+        let mut sound = None;
+        if let Some(a) = &ix.audio {
+            let per = a.samples as f64 / a.rate as f64;
+            let b0 = (frames[0].0 as f64 / fps / per) as usize;
+            let b1 = (((frames[frames.len() - 1].0 + 1) as f64 / fps / per).ceil() as usize)
+                .min(a.blocks.len());
+            let (mut have, mut all) = (0usize, 0usize);
+            for &off in a.blocks.get(b0..b1).unwrap_or(&[]) {
+                all += 1;
+                let pcm = match job.read(src, off, a.block as u64) {
+                    Some((b, _)) => {
+                        have += 1;
+                        ima_block(&b, a.channels as usize, a.samples as usize)
+                    }
+                    None => vec![0u8; a.samples as usize * 2],
+                };
+                w.add_audio(&pcm, a.rate)?;
+            }
+            sound = Some((have, all));
+        }
         w.finish_timed(&entry, 90000, &durations)?;
         let first = frames[0].0;
         let places: Vec<u64> = job
@@ -346,7 +435,13 @@ pub fn rebuild(
                 "{guessed} frames run through clusters placed by position only and may show errors"
             ));
         }
-        notes.push("video only (audio not rebuilt)".into());
+        match sound {
+            Some((have, all)) if have > 0 => notes.push(format!(
+                "sound: {have} of {all} blocks found, the others are silent"
+            )),
+            _ => notes.push("video only (audio not rebuilt)".into()),
+        }
+        used.extend(places.iter().map(|p| (*p, p + cs)));
         items.push(Recovered {
             id,
             kind: "carved_indexed".into(),
@@ -374,5 +469,6 @@ pub fn rebuild(
         });
         id += 1;
     }
-    Ok((items, tried))
+    used.sort_unstable();
+    Ok((items, tried, used))
 }

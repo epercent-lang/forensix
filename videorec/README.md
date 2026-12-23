@@ -192,5 +192,11 @@ are searched backwards from the index among free clusters (up to 512 back).
 Clusters in which no frame begins are placed when only one arrangement is
 left, otherwise by position, and the notes say how many frames pass through
 such clusters. Output kind `carved_indexed`, name `rec_<id>_<index offset>.mp4`,
-start time from the index. Video only. Needs a file system with a known
-cluster size on the volume.
+start time from the index. Needs a file system with a known cluster size on
+the volume.
+
+v34: sound is rebuilt too when the index describes IMA ADPCM in fixed blocks
+(sample entry `ms\0\x11`): each block is read through the same cluster map,
+decoded to 16-bit PCM (mixed to mono) and a missing block becomes silence.
+Carved streams that start inside a cluster of a rebuilt recording are dropped
+(`streams_dropped_as_part_of_a_rebuilt_recording`).

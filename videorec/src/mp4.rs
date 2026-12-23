@@ -264,6 +264,88 @@ pub struct MoovVideo {
     pub keys: Vec<u32>,
 }
 
+/// Sound track of a parsed `moov`, when it is IMA ADPCM in fixed blocks
+/// (QuickTime sample entry `ms\0\x11`, as dashcams write it).
+#[derive(Debug, Clone)]
+pub struct MoovAudio {
+    pub rate: u32,
+    pub channels: u32,
+    /// Bytes of one block on disk, and PCM samples it decodes to.
+    pub block: u32,
+    pub samples: u32,
+    /// File offset of every block.
+    pub blocks: Vec<u64>,
+}
+
+fn be16(b: &[u8], o: usize) -> u16 {
+    u16::from_be_bytes([b[o], b[o + 1]])
+}
+
+pub fn parse_moov_audio(moov: &[u8]) -> Option<MoovAudio> {
+    for (t, trak) in children(moov) {
+        if t != b"trak" {
+            continue;
+        }
+        let mdia = child(trak, b"mdia")?;
+        let hdlr = child(mdia, b"hdlr")?;
+        if hdlr.len() < 12 || &hdlr[8..12] != b"soun" {
+            continue;
+        }
+        let stbl = child(mdia, b"minf").and_then(|m| child(m, b"stbl"))?;
+        let stsd = child(stbl, b"stsd")?;
+        // Entry: size, format, 6 reserved, dref, version, revision, vendor,
+        // channels, sample size, compression id, packet size, rate 16.16,
+        // then (version 1) samples per packet, bytes per packet, bytes per frame.
+        if stsd.len() < 8 + 52 || &stsd[12..16] != b"ms\x00\x11" || be16(stsd, 24) != 1 {
+            return None;
+        }
+        let channels = be16(stsd, 32) as u32;
+        let rate = be32(stsd, 40) >> 16;
+        let samples = be32(stsd, 44);
+        let block = be32(stsd, 52);
+        if !(1..=2).contains(&channels)
+            || rate == 0
+            || block < 8 * channels
+            || block > 1 << 16
+            || samples != (block / channels - 4) * 2 + 1
+        {
+            return None;
+        }
+        let stsc = child(stbl, b"stsc")?;
+        let stco = child(stbl, b"stco")?;
+        if stsc.len() < 20 || stco.len() < 8 {
+            return None;
+        }
+        // Every chunk holds a whole number of blocks.
+        let runs: Vec<(usize, u32)> = (0..(be32(stsc, 4) as usize).min((stsc.len() - 8) / 12))
+            .map(|k| (be32(stsc, 8 + 12 * k) as usize, be32(stsc, 12 + 12 * k)))
+            .collect();
+        if runs.is_empty() || runs.iter().any(|r| r.1 == 0 || r.1 % samples != 0) {
+            return None;
+        }
+        let n = (be32(stco, 4) as usize).min((stco.len() - 8) / 4);
+        let mut blocks = vec![];
+        let mut r = 0;
+        for k in 0..n {
+            while r + 1 < runs.len() && runs[r + 1].0 <= k + 1 {
+                r += 1;
+            }
+            let off = be32(stco, 8 + 4 * k) as u64;
+            for b in 0..(runs[r].1 / samples) as u64 {
+                blocks.push(off + b * block as u64);
+            }
+        }
+        return Some(MoovAudio {
+            rate,
+            channels,
+            block,
+            samples,
+            blocks,
+        });
+    }
+    None
+}
+
 /// Parses a `moov` payload and returns its video tracks.
 pub fn parse_moov(moov: &[u8]) -> Vec<MoovVideo> {
     let mut out = vec![];

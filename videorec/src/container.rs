@@ -270,6 +270,7 @@ pub struct Index {
     pub offsets: Vec<u64>,
     pub keys: Vec<u32>,
     pub config: Option<mp4::VideoConfig>,
+    pub audio: Option<mp4::MoovAudio>,
     pub fps: Option<f64>,
     /// `YYYY-MM-DDThh:mm:ss`, and where it was read.
     pub time: Option<String>,
@@ -322,6 +323,7 @@ fn indexes_in(src: &Source, buf: &[u8], real: usize, pos: u64) {
                 keys: v.keys,
                 fps: v.config.as_ref().and_then(|c| c.fps),
                 config: v.config,
+                audio: mp4::parse_moov_audio(moov),
                 time,
                 time_from,
             });
