@@ -1450,7 +1450,11 @@ fn recover(
     live_map.sort_unstable_by_key(|x| x.0);
     for it in items.iter_mut() {
         let i = live_map.partition_point(|x| x.1 <= it.source_start);
-        if let Some((a, _, base, p)) = live_map.get(i).filter(|x| x.0 <= it.source_start) {
+        // A file copied from the file system already names itself.
+        if let Some((a, _, base, p)) = live_map
+            .get(i)
+            .filter(|x| x.0 <= it.source_start && it.kind != "fs_live_file")
+        {
             it.live_file = Some(p.clone());
             it.live_file_offset = Some(base + (it.source_start - a));
             // A piece found inside a file that still exists carries that

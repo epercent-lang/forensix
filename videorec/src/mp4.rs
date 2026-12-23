@@ -306,9 +306,17 @@ pub fn parse_moov(moov: &[u8]) -> Vec<MoovVideo> {
             && stts.len() >= 16
             && be32(stts, 4) >= 1
         {
-            let delta = be32(stts, 12);
-            if delta > 0 && ts > 0 {
-                c.fps = Some(ts as f64 / delta as f64);
+            // Average over the whole table: recorders that stamp each frame
+            // with its capture time have a different delta for every sample.
+            let n = (be32(stts, 4) as usize).min((stts.len() - 8) / 8);
+            let (mut samples, mut ticks) = (0u64, 0u64);
+            for k in 0..n {
+                let count = be32(stts, 8 + 8 * k) as u64;
+                samples += count;
+                ticks += count * be32(stts, 12 + 8 * k) as u64;
+            }
+            if ticks > 0 && ts > 0 {
+                c.fps = Some(samples as f64 * ts as f64 / ticks as f64);
             }
         }
         let mut chunk_offsets = vec![];
