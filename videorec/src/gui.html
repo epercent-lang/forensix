@@ -935,6 +935,8 @@ $('btnReveal').onclick = () => st.cur && api('/api/open', {path: join(st.out, st
 function koNote(n) {
   return (n || '').split('; ').map(x => x
     .replace('timestamps from recorder', '시각은 녹화기 기록')
+    .replace(/time from the index of the deleted recording at (0x[0-9a-f]+) \(([^)]*)\), (\d+) of (\d+) frame sizes agree from its frame (\d+)/, '시각은 삭제된 녹화의 색인($1, $2)에서 읽었습니다. 프레임 크기 $4개 중 $3개가 색인과 일치하며, 그 녹화의 $5번째 프레임부터입니다')
+    .replace(/frames agree with the index of a deleted recording at (0x[0-9a-f]+) \((\d+) of (\d+)\), which holds no time/, '삭제된 녹화의 색인($1)과 프레임 크기 $3개 중 $2개가 일치하지만, 색인에 시각이 없습니다')
     .replace('found in space once used by the deleted file named here, the content may be a later recording', '삭제된 파일이 쓰던 자리에서 찾았지만, 그 뒤에 녹화된 다른 영상일 수 있어 이름과 시각을 붙이지 않았습니다')
     .replace('frame rate unknown, 30 fps assumed', '초당 장수를 알 수 없어 30장으로 가정')
     .replace('video only (audio not carved)', '영상만 (소리는 찾지 않음)')

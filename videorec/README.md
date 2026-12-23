@@ -169,3 +169,15 @@ cargo test
 - MJPEG, Hikvision/Dahua 등 CCTV 전용 포맷은 아직 지원하지 않습니다 (설계 문서의 다음 단계).
 - H.265의 이어 붙이기 검증은 H.264보다 약합니다 (POC 연속성까지만 확인).
 - Windows 실행 파일은 빌드만 확인했고, 실제 Windows에서 실행해 보지는 않았습니다.
+
+## Dating deleted recordings from their surviving index (v31)
+
+A carved stream no longer relies on a deleted directory entry for its date.
+While scanning, every readable `moov` with a per-sample size table is kept
+(`indexes_of_recordings_found` in the summary), together with the start time
+of that recording: the text in an `IDIT` box right behind the `moov` when
+there is one, else the `mvhd` creation time. A carved stream whose frame
+sizes run along one of those tables (at least 8 frames and half of the
+stream) is that recording; its `start_time` is the index time plus the
+position of its first frame, and the note says how many sizes agreed
+(`streams_matched_to_an_index`). Streams that match no index stay undated.

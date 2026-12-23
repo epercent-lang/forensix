@@ -38,6 +38,11 @@ pub enum Framing {
     AnnexB,
 }
 
+/// Size of every frame of each stream written, as it lies in the source
+/// with 4-byte length prefixes: (item id, sizes).
+pub static FRAME_SIZES: std::sync::Mutex<Vec<(usize, Vec<u32>)>> =
+    std::sync::Mutex::new(Vec::new());
+
 #[derive(Debug, Clone, Copy)]
 struct NalRef {
     off: u64, // NAL header position
@@ -1024,6 +1029,12 @@ impl<'a> Carver<'a> {
             ..Default::default()
         };
 
+        FRAME_SIZES.lock().unwrap().push((
+            id,
+            aus.iter()
+                .map(|au| au.iter().map(|n| n.len + 4).sum())
+                .collect(),
+        ));
         let entry = config.as_ref().and_then(mp4::sample_entry);
         let path;
         if let (Some(cf), Some(entry)) = (&config, entry) {

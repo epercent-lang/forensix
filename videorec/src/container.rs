@@ -261,6 +261,68 @@ pub fn check_avi(src: &Source, start: u64, limit: u64) -> Result<Option<Containe
 pub static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static BLANK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Index (`moov`) of a recording found on its own: what is left of a
+/// deleted file's table of frame sizes, and when that recording began.
+#[derive(Debug, Clone)]
+pub struct Index {
+    pub offset: u64,
+    pub sizes: Vec<u32>,
+    pub fps: Option<f64>,
+    /// `YYYY-MM-DDThh:mm:ss`, and where it was read.
+    pub time: Option<String>,
+    pub time_from: &'static str,
+}
+
+pub static INDEXES: std::sync::Mutex<Vec<Index>> = std::sync::Mutex::new(Vec::new());
+
+/// Collects every readable `moov` with a per-sample size table that starts
+/// in `buf[..real]`. The start of the recording is taken from an `IDIT`
+/// box right behind it (a text date some recorders add), else from `mvhd`.
+fn indexes_in(src: &Source, buf: &[u8], real: usize, pos: u64) {
+    for hit in memchr::memmem::find_iter(&buf[..real], b"moov") {
+        if hit < 4 {
+            continue;
+        }
+        let size = be32(buf, hit - 4) as usize;
+        if !(256..=4 << 20).contains(&size) {
+            continue;
+        }
+        let at = pos + hit as u64 - 4;
+        let Ok(data) = src.read_vec(at, size + 28) else {
+            continue;
+        };
+        if data.len() < size || &data[12..16] != b"mvhd" {
+            continue;
+        }
+        let moov = &data[8..size];
+        let Some(v) = mp4::parse_moov(moov)
+            .into_iter()
+            .find(|v| v.sample_sizes.len() >= 8)
+        else {
+            continue;
+        };
+        let idit = data.get(size..size + 27).and_then(|t| {
+            (&t[..8] == [0, 0, 0, 0x1c, b'I', b'D', b'I', b'T'])
+                .then(|| String::from_utf8_lossy(&t[8..27]).replace(' ', "T"))
+                .filter(|s| crate::jdr::parse_time(s, false).is_some())
+        });
+        let (time, time_from) = match idit {
+            Some(t) => (Some(t), "IDIT box"),
+            None => (mvhd_created(moov), "mvhd"),
+        };
+        let mut all = INDEXES.lock().unwrap();
+        if all.len() < 100_000 && !all.iter().any(|x| x.sizes == v.sample_sizes) {
+            all.push(Index {
+                offset: at,
+                sizes: v.sample_sizes,
+                fps: v.config.and_then(|c| c.fps),
+                time,
+                time_from,
+            });
+        }
+    }
+}
+
 /// Decoder configurations in `avcC`/`hvcC` boxes of `buf`, which starts at
 /// `pos` of the source.
 pub fn configs_in(buf: &[u8], real: usize, pos: u64, configs: &mut Vec<VideoConfig>) {
@@ -316,6 +378,7 @@ pub fn scan_window(
         let real = len.min(buf.len());
         // Decoder configs.
         configs_in(&buf, real, pos, configs);
+        indexes_in(src, &buf, real, pos);
         for piece in buf[..real].chunks(1 << 20) {
             use std::sync::atomic::Ordering::Relaxed;
             SEEN.fetch_add(piece.len() as u64, Relaxed);

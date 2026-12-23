@@ -1381,6 +1381,8 @@ fn recover(
     let mut chains_at: Vec<serde_json::Value> = vec![];
     use std::sync::atomic::Ordering::Relaxed;
     container::SEEN.store(0, Relaxed);
+    container::INDEXES.lock().unwrap().clear();
+    stream::FRAME_SIZES.lock().unwrap().clear();
     container::BLANK.store(0, Relaxed);
     let mut blank: Option<(u64, u64)> = None;
     let (mut mjpeg_runs_small, mut mpeg4_runs_small, mut mpeg12_runs_small) = (0, 0, 0);
@@ -1446,6 +1448,86 @@ fn recover(
         "carving_bytes_read".into(),
         (src.bytes_read() - read_before).into(),
     );
+
+    // Deleted recordings whose index survived: a carved stream whose frame
+    // sizes run along an index's size table is that recording, from the
+    // frame where the run begins.
+    {
+        let indexes = container::INDEXES.lock().unwrap();
+        let sizes = stream::FRAME_SIZES.lock().unwrap();
+        let mut at: std::collections::HashMap<[u32; 3], Vec<(usize, usize)>> = Default::default();
+        for (k, ix) in indexes.iter().enumerate() {
+            for (j, w) in ix.sizes.windows(3).enumerate() {
+                at.entry([w[0], w[1], w[2]]).or_default().push((k, j));
+            }
+        }
+        let mut matched = 0usize;
+        for it in items.iter_mut().filter(|i| i.kind == "carved_stream") {
+            let Some((_, s)) = sizes.iter().find(|x| x.0 == it.id) else {
+                continue;
+            };
+            // Votes per (index, position of the stream's first frame in it).
+            let mut votes: std::collections::HashMap<(usize, i64), usize> = Default::default();
+            for (i, w) in s.windows(3).enumerate() {
+                for &(k, j) in at.get(&[w[0], w[1], w[2]]).map_or(&[][..], |v| v) {
+                    *votes.entry((k, j as i64 - i as i64)).or_default() += 1;
+                }
+            }
+            let Some((&(k, shift), _)) = votes.iter().max_by_key(|x| *x.1) else {
+                continue;
+            };
+            let ix = &indexes[k];
+            let same = s
+                .iter()
+                .enumerate()
+                .filter(|&(i, &v)| {
+                    usize::try_from(i as i64 + shift)
+                        .ok()
+                        .and_then(|j| ix.sizes.get(j))
+                        == Some(&v)
+                })
+                .count();
+            if same < 8 || same * 2 < s.len() {
+                continue;
+            }
+            matched += 1;
+            let fps = ix.fps.unwrap_or(30.0);
+            let note = match ix
+                .time
+                .as_ref()
+                .and_then(|t| jdr::parse_time(t, false))
+            {
+                Some(t0) => {
+                    let t = t0 + (shift.max(0) as f64 * 1000.0 / fps) as i64;
+                    it.start_time = Some(jdr::format_time(t)[..19].to_string());
+                    format!(
+                        "time from the index of the deleted recording at {:#x} ({}), {same} of {} frame sizes agree from its frame {}",
+                        ix.offset,
+                        ix.time_from,
+                        s.len(),
+                        shift.max(0) + 1
+                    )
+                }
+                None => format!(
+                    "frames agree with the index of a deleted recording at {:#x} ({same} of {}), which holds no time",
+                    ix.offset,
+                    s.len()
+                ),
+            };
+            if it.notes.contains("found in space once used by") {
+                it.name_hint = None;
+            }
+            it.notes = it
+                .notes
+                .split("; ")
+                .filter(|n| !n.starts_with("found in space once used by"))
+                .chain([note.as_str()])
+                .collect::<Vec<_>>()
+                .join("; ");
+        }
+        summary.insert("indexes_of_recordings_found".into(), indexes.len().into());
+        summary.insert("streams_matched_to_an_index".into(), matched.into());
+    }
 
     live_map.sort_unstable_by_key(|x| x.0);
     for it in items.iter_mut() {

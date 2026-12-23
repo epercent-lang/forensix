@@ -256,6 +256,8 @@ pub struct MoovVideo {
     pub config: Option<VideoConfig>,
     /// Chunk offsets (as stored, relative to file start).
     pub chunk_offsets: Vec<u64>,
+    /// Size of every sample (`stsz`), empty when all samples share one size.
+    pub sample_sizes: Vec<u32>,
 }
 
 /// Parses a `moov` payload and returns its video tracks.
@@ -335,9 +337,18 @@ pub fn parse_moov(moov: &[u8]) -> Vec<MoovVideo> {
                 chunk_offsets.push(be64(co64, 8 + k * 8));
             }
         }
+        let mut sample_sizes = vec![];
+        if let Some(stsz) = child(stbl, b"stsz")
+            && stsz.len() >= 12
+            && be32(stsz, 4) == 0
+        {
+            let n = (be32(stsz, 8) as usize).min((stsz.len() - 12) / 4);
+            sample_sizes = (0..n).map(|k| be32(stsz, 12 + 4 * k)).collect();
+        }
         out.push(MoovVideo {
             config,
             chunk_offsets,
+            sample_sizes,
         });
     }
     out
