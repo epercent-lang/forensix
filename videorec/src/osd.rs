@@ -43,7 +43,7 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
     })
 }
 
-/// The 19 character cells of the text line in the first frame of `file`.
+/// The 14 digits of the text line in the first frame of `file`.
 fn cells(ffmpeg: &Path, file: &Path, w: usize, h: usize) -> Option<Vec<Glyph>> {
     let sh = h / 4;
     let out = Command::new(ffmpeg)
@@ -89,77 +89,69 @@ fn cells(ffmpeg: &Path, file: &Path, w: usize, h: usize) -> Option<Vec<Glyph>> {
     let cols: Vec<usize> = (0..w)
         .map(|x| (y0..=y1).filter(|y| mask[y * w + x]).count())
         .collect();
-    // The line: columns with text, joined over gaps narrower than its height.
-    let mut best = (0usize, 0usize);
+    // Runs of columns with text; the line is the longest group of runs
+    // whose gaps are narrower than its height.
+    let mut runs: Vec<(usize, usize)> = vec![];
     let mut x = 0;
     while x < w {
         if cols[x] == 0 {
             x += 1;
             continue;
         }
-        let (start, mut end, mut gap) = (x, x, 0);
-        while x < w && gap <= th {
-            if cols[x] > 0 {
-                end = x;
-                gap = 0;
-            } else {
-                gap += 1;
-            }
+        let start = x;
+        while x < w && cols[x] > 0 {
             x += 1;
         }
-        if end - start > best.1 - best.0 {
-            best = (start, end + 1);
+        runs.push((start, x));
+    }
+    let mut groups: Vec<Vec<(usize, usize)>> = vec![];
+    for r in runs {
+        match groups.last_mut() {
+            Some(g) if r.0 - g.last().unwrap().1 <= th => g.push(r),
+            _ => groups.push(vec![r]),
         }
     }
-    let (x0, x1) = best;
-    // The outer edges move with the shape of the first and last digit, so
-    // the grid is the one whose 20 cell borders cross the least text.
-    let mut grid = (f64::MAX, x0 as f64, (x1 - x0) as f64 / 19.0);
-    let rough = (x1 - x0) as f64 / 19.0;
-    for pi in 0..=40 {
-        let p = rough * (0.95 + pi as f64 * 0.005);
-        for oi in 0..=24 {
-            let o = x0 as f64 - rough * 0.3 + oi as f64 * rough * 0.025;
-            let cost: f64 = (0..=19)
-                .map(|i| {
-                    let x = (o + i as f64 * p).round();
-                    if x < 0.0 || x as usize >= w { 0.0 } else { cols[x as usize] as f64 }
-                })
-                .sum::<f64>()
-                // Text left outside the grid counts as crossed.
-                + (0..w)
-                    .filter(|x| (*x as f64) < o - 1.0 || *x as f64 > o + 19.0 * p + 1.0)
-                    .filter(|x| *x >= x0 && *x < x1)
-                    .map(|x| cols[x] as f64)
-                    .sum::<f64>();
-            if cost < grid.0 {
-                grid = (cost, o, p);
-            }
-        }
-    }
-    let (x0, pitch) = (grid.1.max(0.0), grid.2);
-    // 19 cells of about half to once the height.
-    if pitch < th as f64 * 0.35 || pitch > th as f64 * 1.1 {
+    let line = groups.into_iter().max_by_key(|g| g.last().unwrap().1 - g[0].0)?;
+    let mut widths: Vec<usize> = line.iter().map(|r| r.1 - r.0).collect();
+    widths.sort_unstable();
+    let wd = *widths.get(widths.len() / 2)?;
+    if line.len() < 14 || wd < 4 || wd > th * 2 {
         return None;
     }
+    // Fourteen digits. After the 4th and 6th comes a date separator, after
+    // the 10th and 12th a time separator: either stuck to the digit before
+    // it (a run wider than a digit) or a run of its own, which is skipped.
+    let wide = |r: &(usize, usize)| (r.1 - r.0) * 20 > wd * 27;
+    let cell = line.iter().map(|r| r.1 - r.0).filter(|x| x * 20 <= wd * 27).max()?;
     let mut out = vec![];
-    let mut mass = vec![];
-    for i in 0..19 {
-        let (a, b) = (x0 + i as f64 * pitch, x0 + (i + 1) as f64 * pitch);
+    let mut it = line.iter().peekable();
+    while let Some(r) = it.next() {
         let mut g = [false; GW * GH];
         for gy in 0..GH {
             for gx in 0..GW {
-                let sx = (a + (gx as f64 + 0.5) * (b - a) / GW as f64) as usize;
+                let sx = r.0 + ((gx as f64 + 0.5) * cell as f64 / GW as f64) as usize;
                 let sy = y0 + ((gy as f64 + 0.5) * th as f64 / GH as f64) as usize;
-                g[gy * GW + gx] = mask[sy.min(sh - 1) * w + sx.min(w - 1)];
+                g[gy * GW + gx] = sx < r.1.min(r.0 + cell) && mask[sy.min(sh - 1) * w + sx.min(w - 1)];
             }
         }
-        mass.push(g.iter().filter(|m| **m).count());
         out.push(g);
+        if matches!(out.len(), 4 | 6 | 10 | 12) && !wide(r) {
+            it.next()?;
+        }
+        if out.len() == 14 {
+            break;
+        }
     }
-    // The cell between date and time is empty, and digits are not.
-    let digit_mass = DIGITS.iter().map(|i| mass[*i]).min()?;
-    (mass[10] * 8 < GW * GH && digit_mass * 8 > GW * GH).then_some(out)
+    if std::env::var_os("VIDEOREC_OSD_DEBUG").is_some() {
+        eprintln!(
+            "osd cells {}: rows {y0}..{y1}, {} runs, digit width {wd}, {} digits, {} runs left",
+            file.display(),
+            line.len(),
+            out.len(),
+            it.clone().count()
+        );
+    }
+    (out.len() == 14 && it.next().is_none()).then_some(out)
 }
 
 fn digits_of(t: &str) -> Option<Vec<u8>> {
@@ -197,10 +189,10 @@ pub fn date_streams(ffmpeg: &Path, out: &Path, items: &mut [Recovered]) -> (usiz
             continue;
         };
         learned += 1;
-        for (k, cell) in DIGITS.iter().enumerate().take(12) {
+        for (k, glyph) in c.iter().enumerate().take(12) {
             let d = want[k] as usize;
             seen[d] += 1;
-            for (s, m) in sums[d].iter_mut().zip(c[*cell].iter()) {
+            for (s, m) in sums[d].iter_mut().zip(glyph.iter()) {
                 *s += *m as u32;
             }
         }
@@ -225,12 +217,12 @@ pub fn date_streams(ffmpeg: &Path, out: &Path, items: &mut [Recovered]) -> (usiz
         };
         let mut d = [0u32; 14];
         let mut worst = 0f32;
-        for (k, cell) in DIGITS.iter().enumerate() {
+        for (k, glyph) in c.iter().enumerate() {
             let (dist, digit) = (0..10)
                 .map(|x| {
                     let n: f32 = shapes[x]
                         .iter()
-                        .zip(c[*cell].iter())
+                        .zip(glyph.iter())
                         .map(|(a, b)| (a - *b as u8 as f32).abs())
                         .sum();
                     (n, x as u32)
@@ -264,4 +256,17 @@ pub fn date_streams(ffmpeg: &Path, out: &Path, items: &mut [Recovered]) -> (usiz
         read += 1;
     }
     (read, learned)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore]
+    fn probe() {
+        let ff = super::find_ffmpeg().unwrap();
+        for f in std::env::var("OSD_FILES").unwrap().split(',') {
+            let c = super::cells(&ff, std::path::Path::new(f), 1920, 1080);
+            eprintln!("{f}: {}", c.is_some());
+        }
+    }
 }
