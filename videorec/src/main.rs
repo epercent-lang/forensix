@@ -824,7 +824,13 @@ fn recover(
             {
                 live_video_starts.push(a);
             }
-            if clip_extra.copy_live && is_video_name(&f.path) && !f.extents.is_empty() {
+            // With the whole volume in scope the files that still exist are
+            // taken from the file system as they are (name, sound, every
+            // byte), instead of being found again frame by frame.
+            if (clip_extra.copy_live || scope == Scope::All)
+                && is_video_name(&f.path)
+                && !f.extents.is_empty()
+            {
                 live_copies.push(f.clone());
             }
         }
@@ -1021,6 +1027,17 @@ fn recover(
         let need: u64 = live_copies.iter().map(|f| f.size).sum();
         if let Some(free) = io::free_space(out)
             && free < need
+            && !clip_extra.copy_live
+        {
+            eprintln!(
+                "warning: existing video files not copied: {:.1} GB needed for {} files, {:.1} GB free on the output drive",
+                need as f64 / 1e9,
+                live_copies.len(),
+                free as f64 / 1e9
+            );
+            live_copies.clear();
+        } else if let Some(free) = io::free_space(out)
+            && free < need
         {
             anyhow::bail!(
                 "--copy-live needs {:.1} GB for {} files, but the output drive has {:.1} GB free",
@@ -1047,6 +1064,29 @@ fn recover(
                     .is_some_and(|c| c.intact && c.end == whole.len()),
             };
             drop(whole);
+            let mut dims = None;
+            if sound {
+                // Nothing older can hide inside a file that is a complete
+                // container from its first byte to its last.
+                for &(a, b) in &f.extents {
+                    covered.add(a, b);
+                }
+                if let Ok(Some(cf)) = mp4::read_reference(&path) {
+                    dims = cf.sps_info().map(|i| (i.width, i.height));
+                    match configs.iter_mut().find(|x| x.key() == cf.key()) {
+                        Some(x) => {
+                            if x.fps.is_none() {
+                                x.fps = cf.fps;
+                            }
+                        }
+                        None => {
+                            let mut cf = cf;
+                            cf.origin = format!("live file {}", f.path);
+                            configs.push(cf);
+                        }
+                    }
+                }
+            }
             items.push(Recovered {
                 id,
                 kind: "fs_live_file".into(),
@@ -1059,6 +1099,8 @@ fn recover(
                 name_hint: Some(f.path.clone()),
                 live_file: Some(f.path.clone()),
                 live_file_offset: Some(0),
+                width: dims.map(|d| d.0),
+                height: dims.map(|d| d.1),
                 modified: f.modified.clone(),
                 created: f.created.clone(),
                 status: if sound { "ok" } else { "partial" }.into(),
@@ -1071,6 +1113,7 @@ fn recover(
             });
         }
         summary.insert("live_files_copied".into(), live_copies.len().into());
+        covered.normalize();
     }
 
     if let Some(r) = &clip_extra.range_gb {
