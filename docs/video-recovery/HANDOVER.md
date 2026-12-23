@@ -152,3 +152,17 @@ PC "JS"의 폴더: exe는 `E:\Claude\videorec\`, 출력은 `E:\Claude\videorec_o
 2. `cargo test --release`와 `tools/make_images.py` + `tools/evaluate.py`로 현재 상태를 확인합니다.
 3. 이 문서, `videorec/README.md`, `docs/video-recovery/` 세 문서를 읽습니다.
 4. 5절 1번(DJI)부터 보려면 다른 PC에서 v24로 `261126.001`을 다시 스캔한 `report.json`이 필요합니다. 같은 카메라의 정상 MP4가 있으면 `--reference`로 넣습니다.
+
+## 추가: v25 ~ v38 (2026-12-23, 장치6 32GB 블랙박스 작업)
+
+이 문서의 위쪽은 v24 기준이다. 그 뒤 바뀐 것만 적는다. 자세한 동작은 `videorec/README.md`의 v25 이후 절을 본다.
+
+- v25~v29: 남아 있는 파일 안에서 찾은 항목에 원래 파일 이름 부여, 결과 화면 날짜별/폴더별 전환, 로그(`videorec_log.txt`), 범위 "전체"일 때 남아 있는 영상 파일을 FAT 사슬대로 복사(`fs_live_file`), 출력 이름 앞에 `YYYYMMDD_hhmmss_`, moov 뒤 제조사 박스(IDIT, gps 등) 허용, fps는 stts 전체 평균.
+- v30: 카빙한 조각에 삭제 기록의 이름과 시각을 붙이지 않는다(머리가 그 자리에 남아 있을 때만). 자리가 재사용된 카드에서 날짜가 틀리게 붙던 문제.
+- v31: 스캔 중 남은 색인(moov, 뒤의 IDIT 시각 포함)을 모으고, 조각의 프레임 크기 열이 색인과 맞으면 그 시각을 붙인다(`container::INDEXES`, `stream::FRAME_SIZES`).
+- v32~v35: `src/reindex.rs`. 색인의 프레임 위치·크기를 지도로 삼아 클러스터를 하나씩 찾아 삭제된 녹화를 통째로 다시 짠다(kind `carved_indexed`, 이름 `rec_…`). v34부터 소리(IMA ADPCM `ms\0\x11` → PCM 모노), 겹치는 조각 제거.
+- v35~v38: `src/osd.rs`. ffmpeg가 있으면(환경변수 `VIDEOREC_FFMPEG`, exe 옆, PATH, `C:\ffmpeg\bin`) 날짜 없는 조각의 화면에 찍힌 날짜를 읽는다. 숫자 모양은 같은 스캔에서 시각을 아는 녹화로 배운다. 디버그는 `VIDEOREC_OSD_DEBUG=1`.
+
+장치6 원본(32GB, FAT32 64KB 클러스터, 전방·후방 동시 기록)에서 v38 결과: 삭제된 녹화 150개 재구성(소리 포함), 남은 조각 31개 중 20개에 시각(17개는 화면에서 읽음, 손 판독과 전부 일치).
+
+알려진 한계: 재구성은 볼륨의 클러스터 크기를 아는 경우만. 소리는 2채널을 1채널로 합침. 화면 날짜는 색 있는 글씨와 `YYYY?MM?DD hh?mm?ss` 배치만 읽음(흰 글씨 불가). 키프레임 가운데 클러스터는 위치로 넣는 경우가 있어 일부 프레임이 깨질 수 있음(노트에 표시).
