@@ -601,6 +601,51 @@ pub(crate) fn copy_range(src: &Source, start: u64, end: u64, path: &Path) -> Res
     Ok(())
 }
 
+/// Date and time written in a file name, as `YYYY-MM-DDThh:mm:ss`:
+/// `YYYYMMDDhhmmss`, `YYYYMMDD?hhmmss` or `YYMMDD?hhmmss` (`?` one
+/// separator), accepted only when every field is in range.
+fn time_in_name(name: &str) -> Option<String> {
+    let b = name.as_bytes();
+    let run = |i: usize| b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let num = |s: &[u8]| s.iter().fold(0u32, |a, c| a * 10 + (c - b'0') as u32);
+    let make = |date: &[u8], time: &[u8]| {
+        let (y, rest) = if date.len() == 8 {
+            (num(&date[..4]), &date[4..])
+        } else {
+            (2000 + num(&date[..2]), &date[2..])
+        };
+        let (mo, d) = (num(&rest[..2]), num(&rest[2..4]));
+        let (h, mi, sec) = (num(&time[..2]), num(&time[2..4]), num(&time[4..6]));
+        ((2000..2100).contains(&y)
+            && (1..=12).contains(&mo)
+            && (1..=31).contains(&d)
+            && h < 24
+            && mi < 60
+            && sec < 60)
+            .then(|| format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}"))
+    };
+    let mut i = 0;
+    while i < b.len() {
+        let n = run(i);
+        if n == 0 {
+            i += 1;
+            continue;
+        }
+        let got = if n == 14 {
+            make(&b[i..i + 8], &b[i + 8..i + 14])
+        } else if (n == 8 || n == 6) && i + n + 7 <= b.len() && run(i + n + 1) == 6 {
+            make(&b[i..i + n], &b[i + n + 1..i + n + 7])
+        } else {
+            None
+        };
+        if got.is_some() {
+            return got;
+        }
+        i += n;
+    }
+    None
+}
+
 fn sanitize(s: &str) -> String {
     s.chars()
         .map(|c| {
@@ -1399,6 +1444,42 @@ fn recover(
                 if std::fs::rename(out.join(&it.output), out.join(&named)).is_ok() {
                     it.output = named;
                 }
+            }
+        }
+        // Recorders put the start of the recording in the file name; the
+        // file system only knows when the file was closed.
+        if it.start_time.is_none()
+            && let Some(n) = it.live_file.as_ref().or(it.name_hint.as_ref())
+        {
+            it.start_time = time_in_name(n.rsplit('/').next().unwrap_or(""));
+        }
+        // File names begin with the date and time, so that a folder listing
+        // sorts by recording time.
+        let when = it
+            .start_time
+            .as_ref()
+            .or(it.modified.as_ref())
+            .or(it.created.as_ref());
+        if let Some(w) = when
+            && (it.kind.starts_with("carved_") || it.kind.starts_with("fs_"))
+            && !it.output.is_empty()
+            && w.len() >= 19
+        {
+            let stamp: String = w[..19]
+                .chars()
+                .filter_map(|c| match c {
+                    '0'..='9' => Some(c),
+                    'T' | ' ' => Some('_'),
+                    _ => None,
+                })
+                .collect();
+            let (dir, base) = match it.output.rsplit_once('/') {
+                Some((d, b)) => (format!("{d}/"), b),
+                None => (String::new(), it.output.as_str()),
+            };
+            let named = format!("{dir}{stamp}_{base}");
+            if std::fs::rename(out.join(&it.output), out.join(&named)).is_ok() {
+                it.output = named;
             }
         }
     }
