@@ -64,17 +64,18 @@ impl Job<'_> {
 
     /// Whether the cluster at `p` holds every frame start of file cluster `k`.
     fn fits(&self, src: &Source, k: usize, p: u64) -> bool {
-        let mut exact = false;
+        // A length that fits the frame is already a rare thing to find by
+        // chance (a frame with parameter sets in front has several NALs, so
+        // the first length need not be the whole frame).
         for &(o, size) in &self.marks[k] {
             let Ok(b) = src.read_vec(p + o as u64, 5) else {
                 return false;
             };
-            match (b.len() == 5).then(|| nal_ok(&b, size)).flatten() {
-                Some(e) => exact |= e,
-                None => return false,
+            if b.len() != 5 || nal_ok(&b, size).is_none() {
+                return false;
             }
         }
-        exact
+        !self.marks[k].is_empty()
     }
 }
 
@@ -270,6 +271,12 @@ pub fn rebuild(
                 }
                 p += cs;
             }
+        }
+        // The index follows the last frame: the cluster it starts in is, as
+        // far as can be told, the last one of the file.
+        let p_last = p0 + (ix.offset - p0) / cs * cs;
+        if last > k0 && job.place[last] == Place::Unknown && p_last > at {
+            job.place[last] = Place::Guess(p_last);
         }
         jobs.push(job);
     }

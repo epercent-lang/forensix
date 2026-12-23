@@ -200,3 +200,14 @@ v34: sound is rebuilt too when the index describes IMA ADPCM in fixed blocks
 decoded to 16-bit PCM (mixed to mono) and a missing block becomes silence.
 Carved streams that start inside a cluster of a rebuilt recording are dropped
 (`streams_dropped_as_part_of_a_rebuilt_recording`).
+
+## Time read from the picture (v35)
+
+Carved streams that are still undated get their start time from the date and
+time the recorder draws into the picture, when an `ffmpeg` program is found
+(`VIDEOREC_FFMPEG`, next to videorec, on the PATH, or `C:\ffmpeg\bin`). The
+first frame's lower quarter is searched for one line of coloured fixed-pitch
+text in the layout `YYYY?MM?DD hh?mm?ss`; the digit shapes are learned from
+up to 60 recordings of the same run whose time is known (`src/osd.rs`).
+White text and other layouts are not read. Summary keys
+`streams_dated_from_the_picture`, `recordings_the_digits_were_learned_from`.

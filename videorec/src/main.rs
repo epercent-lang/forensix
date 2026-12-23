@@ -29,6 +29,7 @@ mod mpeg12;
 mod mpeg4v;
 mod multi;
 mod ntfs;
+mod osd;
 mod preview;
 mod progress;
 mod ranges;
@@ -1561,6 +1562,23 @@ fn recover(
         items.extend(rebuilt);
         summary.insert("indexes_of_recordings_found".into(), indexes.len().into());
         summary.insert("streams_matched_to_an_index".into(), matched.into());
+    }
+
+    // Time drawn into the picture, when an ffmpeg program is at hand.
+    if items
+        .iter()
+        .any(|i| i.kind == "carved_stream" && i.start_time.is_none())
+    {
+        match osd::find_ffmpeg() {
+            Some(ff) => {
+                let (read, learned) = osd::date_streams(&ff, out, &mut items);
+                summary.insert("streams_dated_from_the_picture".into(), read.into());
+                summary.insert("recordings_the_digits_were_learned_from".into(), learned.into());
+            }
+            None => {
+                summary.insert("streams_dated_from_the_picture".into(), "no ffmpeg found".into());
+            }
+        }
     }
 
     live_map.sort_unstable_by_key(|x| x.0);
