@@ -942,7 +942,7 @@ function koNote(n) {
     .replace(/(\d+) frames run through clusters placed by position only and may show errors/, '프레임 $1개는 표시 없이 위치로만 넣은 덩어리를 지나므로 화면이 깨질 수 있습니다')
     .replace(/sound: (\d+) of (\d+) blocks found, the others are silent/, '소리 토막 $2개 중 $1개를 찾았고 나머지는 무음입니다')
     .replace('video only (audio not rebuilt)', '영상만 (소리는 다시 짜지 않음)')
-    .replace(/time read from the picture of the first frame \(digit shapes learned from (\d+) dated recordings\)/, '시각은 첫 화면에 찍힌 글자를 읽은 것입니다 (숫자 모양은 시각을 아는 녹화 $1개에서 배움)')
+    .replace(/time read from the picture \((\d+) frames read, digit shapes learned from (\d+) dated recordings\)/, '시각은 화면에 찍힌 글자를 읽은 것입니다 (화면 $1장에서 읽음, 숫자 모양은 시각을 아는 녹화 $2개에서 배움)')
     .replace('found in space once used by the deleted file named here, the content may be a later recording', '삭제된 파일이 쓰던 자리에서 찾았지만, 그 뒤에 녹화된 다른 영상일 수 있어 이름과 시각을 붙이지 않았습니다')
     .replace('frame rate unknown, 30 fps assumed', '초당 장수를 알 수 없어 30장으로 가정')
     .replace('video only (audio not carved)', '영상만 (소리는 찾지 않음)')

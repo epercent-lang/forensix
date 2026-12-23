@@ -211,3 +211,10 @@ text in the layout `YYYY?MM?DD hh?mm?ss`; the digit shapes are learned from
 up to 60 recordings of the same run whose time is known (`src/osd.rs`).
 White text and other layouts are not read. Summary keys
 `streams_dated_from_the_picture`, `recordings_the_digits_were_learned_from`.
+
+v37: the picture is read at 0, 1, 2, 4, 8 and 16 s into the stream. Two
+frames whose clocks agree decide the time; a single reading stands only when
+no other frame could be read, and readings that disagree give no time. The
+line is also looked for where it was in the recordings learned from, runs as
+wide as several digits are cut evenly, and stray runs beside the line are
+tolerated; every digit must still be close to a learned shape.
