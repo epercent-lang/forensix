@@ -124,7 +124,10 @@ fn split(
         while x < w && cols[x] > 0 {
             x += 1;
         }
-        runs.push((start, x));
+        // A separator is four columns wide here; less is noise.
+        if x - start > 2 {
+            runs.push((start, x));
+        }
     }
     let mut groups: Vec<Vec<(usize, usize)>> = vec![];
     for r in runs {
@@ -161,7 +164,12 @@ fn split(
         g
     };
     let mut ways = vec![];
-    for skip in 0..if strict { 1 } else { 3.min(line.len()) } {
+    // A run wider than a digit is a digit with its separator, or several
+    // digits that touch; where the width does not tell, both are tried.
+    for (skip, multi) in (0..if strict { 1 } else { 3.min(line.len()) })
+        .flat_map(|s| [(s, false), (s, true)])
+        .filter(|x| !(strict && x.1))
+    {
         let mut out = vec![];
         let mut it = line[skip..].iter();
         let mut ok = true;
@@ -170,7 +178,7 @@ fn split(
             // Digits in this run, and whether a separator hangs on the last.
             let (count, with_sep) = if !wide(n) {
                 (1, false)
-            } else if n * 20 <= wd * 35 || strict {
+            } else if n * 10 <= wd * 19 || !multi {
                 (1, true)
             } else {
                 (((n as f64 / (wd as f64 * 1.08)).round() as usize).max(2), false)
@@ -372,15 +380,38 @@ pub fn date_streams(ffmpeg: &Path, out: &Path, items: &mut [Recovered]) -> (usiz
 
 #[cfg(test)]
 mod tests {
+    use crate::report::Recovered;
+
+    /// OSD_DIR holds one-frame MP4 files (1920x1080); those named
+    /// `YYYYMMDD_hhmmss_*` are the dated ones to learn from.
     #[test]
     #[ignore]
     fn probe() {
         let ff = super::find_ffmpeg().unwrap();
-        for f in std::env::var("OSD_FILES").unwrap().split(',') {
-            let m = super::frame(&ff, std::path::Path::new(f), 1920, 1080, 0);
-            let b = m.as_ref().and_then(|m| super::band(m, 1920));
-            let n = b.map(|(a, c)| super::split(m.as_ref().unwrap(), 1920, (a, c, 0, 1920), true).len());
-            eprintln!("{f}: band {b:?} ways {n:?}");
+        let dir = std::path::PathBuf::from(std::env::var("OSD_DIR").unwrap());
+        let mut items = vec![];
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let name = e.unwrap().file_name().to_string_lossy().to_string();
+            let b = name.as_bytes();
+            let dated = b.len() > 15 && b[8] == b'_' && b[..8].iter().all(u8::is_ascii_digit);
+            items.push(Recovered {
+                kind: if dated { "carved_indexed" } else { "carved_stream" }.into(),
+                start_time: dated.then(|| {
+                    format!(
+                        "{}-{}-{}T{}:{}:{}",
+                        &name[..4], &name[4..6], &name[6..8], &name[9..11], &name[11..13], &name[13..15]
+                    )
+                }),
+                output: name,
+                width: Some(1920),
+                height: Some(1080),
+                ..Default::default()
+            });
+        }
+        let n = super::date_streams(&ff, &dir, &mut items);
+        eprintln!("{n:?}");
+        for it in items.iter().filter(|i| i.kind == "carved_stream") {
+            eprintln!("{} -> {:?}", it.output, it.start_time);
         }
     }
 }
